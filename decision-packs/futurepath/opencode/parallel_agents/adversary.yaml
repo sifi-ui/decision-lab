@@ -1,0 +1,43 @@
+# Parallel adversaries: one instance per lens (power, cost incidence, attribution).
+# Full reference: docs/parallel-agents.md
+name: adversary
+description: "Attack draft FuturePath findings through distinct lenses, in parallel"
+timeout_minutes: 45
+failure_behavior: continue
+max_instances: 4
+default_model: "anthropic/claude-sonnet-4-5"
+
+subagent_suffix_prompt: |
+  Write summary.md with exactly these sections, even if the attack failed:
+
+  ## Lens
+  ## Objections
+  One block per objection:
+  ### <short title>
+  - Targets: <the draft claim or probe id>
+  - Type: mislabelled claim | untested rival | missed mechanism | boundary cost | trap
+  - Basis: <file — location> or <the named logical gap>
+  - What would settle it: <specific evidence: document type, holder, comparison>
+  - Severity: changes the verdict | weakens it | minor
+
+  ## Missed mechanisms
+  Existing vocabulary tags the draft missed, and any new mechanism no tag describes (proposed tag plus a one-line definition).
+
+  ## Draft claims that survived
+  Claims you tried to break and could not, with what you tried.
+
+  ## Failures and limits
+
+summarizer_prompt: |
+  You have READ-ONLY access. Read these adversary summaries:
+  {summary_paths}
+
+  Produce a comparison with these sections:
+  - Objections that change the verdict, grouped by the draft claim they target.
+  - Objections raised from more than one lens.
+  - Proposed new mechanisms, listed with their definitions.
+  - Claims that survived every lens.
+  Do NOT judge which objections are right. The orchestrator decides.
+  Never add facts that are not in the summaries.
+
+summarizer_model: "anthropic/claude-sonnet-4-5"

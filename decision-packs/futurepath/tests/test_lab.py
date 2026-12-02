@@ -1,9 +1,13 @@
+import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import lab  # noqa: E402
+DOCKER = Path(__file__).resolve().parent.parent / "docker"
+sys.path.insert(0, str(DOCKER))
+from futurepath_lib import lab  # noqa: E402
 
 LINKS = ["a", "b"]
 PILLARS = [{"id": "P1"}, {"id": "P2"}]
@@ -55,6 +59,48 @@ class TestHillclimb(unittest.TestCase):
         self.assertGreater(lab.evaluate(final, cases, links, pillars)["score"],
                            lab.evaluate(seed, cases, links, pillars)["score"])
         self.assertNotIn("decoy_leadership", {p["id"] for p in final})
+
+
+NEW_CASE = {"id": "probe_case", "split": "test", "kind": "illustrative", "source": "test",
+            "summary": "s", "trap": "t", "mechanisms": ["brand_new_mechanism", "distribution"]}
+NEW_PROBE = {"id": "new_probe", "pillar": "P4", "link": "outcomes", "type": "evidence",
+             "detects": ["brand_new_mechanism"], "text": "q"}
+
+
+class TestExtras(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "cases.json").write_text(json.dumps([NEW_CASE]))
+        (self.tmp / "probes.json").write_text(json.dumps([NEW_PROBE]))
+
+    def test_missing_keys_rejected(self):
+        (self.tmp / "bad.json").write_text(json.dumps([{"id": "x"}]))
+        with self.assertRaises(ValueError):
+            lab.load_extra([str(self.tmp / "bad.json")], lab.CASE_KEYS)
+
+    def test_duplicate_ids_rejected(self):
+        (self.tmp / "dup.json").write_text(json.dumps([dict(NEW_CASE, id="china_pilots")]))
+        with self.assertRaises(ValueError):
+            lab.bundle([str(self.tmp / "dup.json")], [])
+
+    def test_new_mechanism_flagged_then_covered_by_new_probe(self):
+        r1 = lab.run(self.tmp / "a", [str(self.tmp / "cases.json")], [])
+        self.assertIn("brand_new_mechanism", r1["undetectable"])
+        r2 = lab.run(self.tmp / "b", [str(self.tmp / "cases.json")], [str(self.tmp / "probes.json")])
+        self.assertEqual(r2["undetectable"], [])
+        self.assertIn("new_probe", {p["id"] for p in r2["framework"]})
+
+    def test_cli_and_render(self):
+        env = {"PYTHONPATH": str(DOCKER), "PATH": "/usr/bin:/bin"}
+        out = self.tmp / "cli"
+        subprocess.run([sys.executable, "-m", "futurepath_lib.lab", "run", "--out", str(out)],
+                       check=True, env=env, capture_output=True)
+        subprocess.run([sys.executable, "-m", "futurepath_lib.render_html", str(out)],
+                       check=True, env=env, capture_output=True)
+        self.assertIn("FuturePath Lab", (out / "report.html").read_text())
+        res = subprocess.run([sys.executable, "-m", "futurepath_lib.lab", "check-case",
+                              str(self.tmp / "cases.json")], check=True, env=env, capture_output=True, text=True)
+        self.assertIn("BREAKS", res.stdout)
 
 
 if __name__ == "__main__":

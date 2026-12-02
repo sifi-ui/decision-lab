@@ -1,10 +1,14 @@
-"""Render runs/result.json to runs/report.html (the published artifact)."""
+"""Render a lab result.json to report.html.
+
+Usage: python -m futurepath_lib.render_html RESULT_DIR
+"""
 import html
 import json
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).parent
-r = json.loads((ROOT / "runs" / "result.json").read_text())
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
+r = json.loads((OUT / "result.json").read_text(encoding="utf-8"))
 e = html.escape
 
 
@@ -37,7 +41,7 @@ def climb_svg(log, w=640, h=220, pad=36):
 
 final_ids = {p["id"] for p in r["framework"]}
 covered = {m for p in r["framework"] for m in p["detects"]}
-pool = json.loads((ROOT / "data" / "pool.json").read_text())
+pool = r["pool"]
 pool_by = {p["id"]: p for p in pool}
 
 
@@ -79,6 +83,22 @@ case_rows = "".join(
     f'<td>{c["split"]}</td><td>{e(c["source"])}</td><td class="trap">{e(c["trap"])}</td></tr>' for c in r["cases"])
 rej_rows = "".join(f'<li><code>{e(pid)}</code> {e(reject_reason(pid))}</li>' for pid in r["rejected"])
 b, f = r["baseline"], r["final"]
+n_train = sum(1 for c in r["cases"] if c["split"] == "train")
+misses = {cid: x["missed"] for cid, x in v["test"]["per_case"].items() if x["missed"]}
+if misses:
+    missed_tags = sorted({m for ms in misses.values() for m in ms})
+    heldout_html = (f"<p>Fitted on the {n_train} training cases, the framework reached {pct(v['train']['coverage'])} there "
+                    f"and {pct(v['test']['coverage'])} on held-out cases. It missed: "
+                    + ", ".join(f"<b>{e(m)}</b>" for m in missed_tags)
+                    + ". No training case required these mechanisms, so the climber never paid for them.</p>"
+                    "<p>A framework tuned on the failures it already knows under-weights the ones it has not met. "
+                    "Grow the benchmark with cases chosen to break the current framework.</p>")
+else:
+    heldout_html = (f"<p>Fitted on the {n_train} training cases, the framework covered every held-out mechanism. "
+                    "The held-out cases are not hard enough yet; add cases chosen to break it.</p>")
+if r.get("undetectable"):
+    heldout_html += ("<p><b>No probe in the pool detects:</b> " + ", ".join(e(m) for m in r["undetectable"])
+                     + ". The pool needs new probes before the climber can cover these.</p>")
 
 page = f"""<title>FuturePath Lab</title>
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -160,9 +180,9 @@ ol.steps {{ margin:0; padding-left:1.2em; display:grid; gap:6px; max-width:72ch 
 <section>
   <h2>Result</h2>
   <div class="score">
-    <div><b>{pct(b['coverage'])}</b><span>Mechanisms the 2024 framework surfaces, all 12 cases</span></div>
+    <div><b>{pct(b['coverage'])}</b><span>Mechanisms the 2024 framework surfaces, all {len(r['cases'])} cases</span></div>
     <div class="hl"><b>{pct(f['coverage'])}</b><span>Mechanisms the climbed framework surfaces ({f['n_probes']} probes)</span></div>
-    <div class="wn"><b>{pct(v['test']['coverage'])}</b><span>Held-out coverage when fitted on the 7 train cases only</span></div>
+    <div class="wn"><b>{pct(v['test']['coverage'])}</b><span>Held-out coverage when fitted on the {n_train} train cases only</span></div>
     <div><b>{b['score']} → {f['score']}</b><span>Composite score (coverage, links, pillars, validity, parsimony)</span></div>
   </div>
 </section>
@@ -175,14 +195,13 @@ ol.steps {{ margin:0; padding-left:1.2em; display:grid; gap:6px; max-width:72ch 
 
 <section class="prose">
   <h2>What the held-out test shows</h2>
-  <p>Fitted on the seven training cases, the framework reached 100% there but only {pct(v['test']['coverage'])} on cases it had not seen. It missed two things. The first is <b>power</b>: whether an agency can enforce conditions against influential beneficiaries, and whether those who gain from the status quo block correction (Khan). The second is the gap between <b>performance and retained capability</b>. Nothing in the training cases required either mechanism, so the climber never paid for them.</p>
-  <p>This is the most useful finding in the run. A framework tuned on the failures it already knows will under-weight political settlements and capability renewal. The benchmark has to grow with cases chosen to break the current framework.</p>
+  {heldout_html}
 </section>
 <div class="tbl"><table><thead><tr><th>Held-out case</th><th>Coverage</th><th>Missed mechanisms</th></tr></thead><tbody>{miss_rows}</tbody></table></div>
 
 <section>
   <h2>The delivered framework</h2>
-  <p class="lede" style="margin:0 0 20px">Final fit on all 12 cases. Each probe is typed as <span class="chip t-evidence">evidence</span>, <span class="chip t-inference">inference</span> or <span class="chip t-value">value</span>, which keeps what the evidence shows separate from what we infer and what we value. Each probe is tied to a link in the Conversion Framework. Inference probes must state what would prove them wrong. Dashed cards are original 2024 questions that survived only because they cover a pillar or link.</p>
+  <p class="lede" style="margin:0 0 20px">Final fit on all {len(r['cases'])} cases. Each probe is typed as <span class="chip t-evidence">evidence</span>, <span class="chip t-inference">inference</span> or <span class="chip t-value">value</span>, which keeps what the evidence shows separate from what we infer and what we value. Each probe is tied to a link in the Conversion Framework. Inference probes must state what would prove them wrong. Dashed cards are original 2024 questions that survived only because they cover a pillar or link.</p>
   <div class="pillars">{''.join(pillar_html)}</div>
 </section>
 
@@ -213,11 +232,11 @@ ol.steps {{ margin:0; padding-left:1.2em; display:grid; gap:6px; max-width:72ch 
     <li>Report leave-one-case-out generalisation instead of a single split.</li>
     <li>Let probes earn credit for the trap they defuse, not only for the mechanism they name.</li>
   </ol>
-  <pre>python3 -m unittest discover -s tests   # 6 tests
-python3 lab.py run                       # validate, fit, write runs/
-python3 render_html.py                   # rebuild this page</pre>
+  <pre>python -m futurepath_lib.lab run --out DIR [--extra-cases F ...] [--extra-probes F ...]
+python -m futurepath_lib.lab check-case proposed_cases.json
+python -m futurepath_lib.render_html DIR</pre>
 </section>
 </div>
 """
-(ROOT / "runs" / "report.html").write_text(page, encoding="utf-8")
-print("wrote runs/report.html")
+(OUT / "report.html").write_text(page, encoding="utf-8")
+print(f"wrote {OUT / 'report.html'}")

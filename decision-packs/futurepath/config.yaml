@@ -1,0 +1,15 @@
+name: futurepath
+description: 'FuturePath: evidence-disciplined review of development plans, with a
+  self-testing, hill-climbed diagnostic framework'
+docker_image_name: dlab-futurepath
+default_model: anthropic/claude-opus-4-5
+requires_data: true
+requires_prompt: true
+
+# data: the plan, programme, policy or evaluation documents to review (PDF, DOCX, XLSX, MD, TXT).
+# The prompt says what to review and which decision it informs.
+
+# Scripts listed here run inside the container before/after the agent's run.
+# hooks:
+#   pre-run: setup.sh
+#   post-run: cleanup.sh

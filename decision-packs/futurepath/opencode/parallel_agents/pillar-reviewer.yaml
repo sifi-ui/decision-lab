@@ -1,0 +1,45 @@
+# Parallel pillar reviewers: one instance per group of FuturePath pillars.
+# Full reference: docs/parallel-agents.md
+name: pillar-reviewer
+description: "Answer groups of FuturePath probes from the case documents, in parallel"
+timeout_minutes: 60
+failure_behavior: continue
+max_instances: 6
+default_model: "anthropic/claude-sonnet-4-5"
+
+subagent_suffix_prompt: |
+  Write summary.md with exactly these sections, even if the review failed:
+
+  ## Probes answered
+  One block per assigned probe:
+  ### <probe_id>
+  - Answer: <answer, or "not established">
+  - Label: evidence | inference | value
+  - Citations: <file> — <location>; ...
+  - Source positions: <institutional positions of the cited sources>
+  - Mechanism and rival (inference only): <...>
+  - Falsifier status: met | not met | untestable with these documents
+  - Confidence: high | medium | low, with the reason
+
+  ## Mechanisms observed
+  Tags from the futurepath-method vocabulary that the documents show mattered, each with a citation.
+
+  ## Outside my group
+  Important observations that belong to other pillars.
+
+  ## Failures and limits
+  Unreadable documents, errors, and probes you could not answer, with the reason.
+
+summarizer_prompt: |
+  You have READ-ONLY access. Read these reviewer summaries:
+  {summary_paths}
+
+  Produce a comparison with these sections:
+  - Probe answers by Conversion Framework link, noting the citations behind each.
+  - Contradictions: places where reviewers read the same document differently, or reached incompatible answers.
+  - Probes marked "not established", and the evidence each reviewer said is missing.
+  - Mechanisms observed across reviewers, and observations reported "outside my group".
+  Do NOT resolve contradictions and do NOT pick a verdict. The orchestrator decides.
+  Never add facts that are not in the summaries.
+
+summarizer_model: "anthropic/claude-sonnet-4-5"
