@@ -1,0 +1,973 @@
+{
+ "weights": {
+  "coverage": 0.6,
+  "links": 0.15,
+  "pillars": 0.1,
+  "validity": 0.15,
+  "per_probe": 0.005
+ },
+ "baseline": {
+  "score": 0.3558,
+  "coverage": 0.0931,
+  "links": 0.7,
+  "pillars": 1.0,
+  "validity": 1.0,
+  "n_probes": 11,
+  "per_case": {
+   "china_pilots": {
+    "coverage": 0.0,
+    "missed": [
+     "selection_bias_pilot",
+     "exceptional_effort",
+     "transfer_conditions"
+    ]
+   },
+   "earmarked_education": {
+    "coverage": 0.0,
+    "missed": [
+     "earmark_rigidity",
+     "post_project_operation",
+     "task_specific_capacity"
+    ]
+   },
+   "tax_sharing_1994": {
+    "coverage": 0.3333333333333333,
+    "missed": [
+     "fiscal_mismatch",
+     "boundary_spillover"
+    ]
+   },
+   "bangladesh_training": {
+    "coverage": 0.0,
+    "missed": [
+     "org_capability_absent",
+     "metric_gaming",
+     "task_specific_capacity"
+    ]
+   },
+   "digital_formalism": {
+    "coverage": 0.0,
+    "missed": [
+     "digital_formalism",
+     "reporting_burden",
+     "remedy_access"
+    ]
+   },
+   "huang_on_li": {
+    "coverage": 0.0,
+    "missed": [
+     "correction_delay",
+     "circular_attribution",
+     "remedy_access"
+    ]
+   },
+   "care_time_use": {
+    "coverage": 0.3333333333333333,
+    "missed": [
+     "unpaid_care",
+     "cost_displacement_household"
+    ]
+   },
+   "mkandawire_tax": {
+    "coverage": 0.0,
+    "missed": [
+     "historical_structure",
+     "circular_attribution",
+     "transfer_conditions"
+    ]
+   },
+   "khan_settlements": {
+    "coverage": 0.0,
+    "missed": [
+     "power_enforcement",
+     "vested_blocking"
+    ]
+   },
+   "formalisation_programme": {
+    "coverage": 0.2,
+    "missed": [
+     "reporting_burden",
+     "cost_displacement_household",
+     "outcome_vs_capability",
+     "purpose_authority"
+    ]
+   },
+   "industrial_park": {
+    "coverage": 0.25,
+    "missed": [
+     "boundary_spillover",
+     "renewal_maintenance",
+     "cost_displacement_household"
+    ]
+   },
+   "agri_processing": {
+    "coverage": 0.0,
+    "missed": [
+     "org_capability_absent",
+     "task_specific_capacity",
+     "post_project_operation"
+    ]
+   }
+  }
+ },
+ "validation": {
+  "train": {
+   "score": 0.92,
+   "coverage": 1.0,
+   "links": 1.0,
+   "pillars": 1.0,
+   "validity": 1.0,
+   "n_probes": 16,
+   "per_case": {
+    "china_pilots": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "earmarked_education": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "tax_sharing_1994": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "bangladesh_training": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "digital_formalism": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "huang_on_li": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "care_time_use": {
+     "coverage": 1.0,
+     "missed": []
+    }
+   }
+  },
+  "test": {
+   "score": 0.776,
+   "coverage": 0.76,
+   "links": 1.0,
+   "pillars": 1.0,
+   "validity": 1.0,
+   "n_probes": 16,
+   "per_case": {
+    "mkandawire_tax": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "khan_settlements": {
+     "coverage": 0.0,
+     "missed": [
+      "power_enforcement",
+      "vested_blocking"
+     ]
+    },
+    "formalisation_programme": {
+     "coverage": 0.8,
+     "missed": [
+      "outcome_vs_capability"
+     ]
+    },
+    "industrial_park": {
+     "coverage": 1.0,
+     "missed": []
+    },
+    "agri_processing": {
+     "coverage": 1.0,
+     "missed": []
+    }
+   }
+  },
+  "test_baseline": {
+   "score": 0.354,
+   "coverage": 0.09,
+   "links": 0.7,
+   "pillars": 1.0,
+   "validity": 1.0,
+   "n_probes": 11,
+   "per_case": {
+    "mkandawire_tax": {
+     "coverage": 0.0,
+     "missed": [
+      "historical_structure",
+      "circular_attribution",
+      "transfer_conditions"
+     ]
+    },
+    "khan_settlements": {
+     "coverage": 0.0,
+     "missed": [
+      "power_enforcement",
+      "vested_blocking"
+     ]
+    },
+    "formalisation_programme": {
+     "coverage": 0.2,
+     "missed": [
+      "reporting_burden",
+      "cost_displacement_household",
+      "outcome_vs_capability",
+      "purpose_authority"
+     ]
+    },
+    "industrial_park": {
+     "coverage": 0.25,
+     "missed": [
+      "boundary_spillover",
+      "renewal_maintenance",
+      "cost_displacement_household"
+     ]
+    },
+    "agri_processing": {
+     "coverage": 0.0,
+     "missed": [
+      "org_capability_absent",
+      "task_specific_capacity",
+      "post_project_operation"
+     ]
+    }
+   }
+  }
+ },
+ "log_train": [
+  {
+   "step": 0,
+   "move": "start",
+   "probe": null,
+   "score": 0.3571
+  },
+  {
+   "step": 1,
+   "move": "add",
+   "probe": "four_digital_questions",
+   "score": 0.4664
+  },
+  {
+   "step": 2,
+   "move": "add",
+   "probe": "earmark_discretion",
+   "score": 0.5471
+  },
+  {
+   "step": 3,
+   "move": "add",
+   "probe": "liability_account",
+   "score": 0.6279
+  },
+  {
+   "step": 4,
+   "move": "add",
+   "probe": "pilot_representativeness",
+   "score": 0.695
+  },
+  {
+   "step": 5,
+   "move": "add",
+   "probe": "failure_reporting",
+   "score": 0.7621
+  },
+  {
+   "step": 6,
+   "move": "add",
+   "probe": "ordinary_implementation",
+   "score": 0.7857
+  },
+  {
+   "step": 7,
+   "move": "add",
+   "probe": "post_completion_operation",
+   "score": 0.8093
+  },
+  {
+   "step": 8,
+   "move": "add",
+   "probe": "household_total_cost",
+   "score": 0.8329
+  },
+  {
+   "step": 9,
+   "move": "add",
+   "probe": "firm_absorptive",
+   "score": 0.8564
+  },
+  {
+   "step": 10,
+   "move": "add",
+   "probe": "historical_starting",
+   "score": 0.88
+  },
+  {
+   "step": 11,
+   "move": "add",
+   "probe": "who_decides_purpose",
+   "score": 0.89
+  },
+  {
+   "step": 12,
+   "move": "remove",
+   "probe": "seed_vision",
+   "score": 0.895
+  },
+  {
+   "step": 13,
+   "move": "remove",
+   "probe": "seed_institutions",
+   "score": 0.9
+  },
+  {
+   "step": 14,
+   "move": "remove",
+   "probe": "seed_decentral",
+   "score": 0.905
+  },
+  {
+   "step": 15,
+   "move": "remove",
+   "probe": "seed_digital",
+   "score": 0.91
+  },
+  {
+   "step": 16,
+   "move": "remove",
+   "probe": "seed_capital",
+   "score": 0.915
+  },
+  {
+   "step": 17,
+   "move": "remove",
+   "probe": "seed_private",
+   "score": 0.92
+  }
+ ],
+ "final": {
+  "score": 0.91,
+  "coverage": 1.0,
+  "links": 1.0,
+  "pillars": 1.0,
+  "validity": 1.0,
+  "n_probes": 18,
+  "per_case": {
+   "china_pilots": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "earmarked_education": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "tax_sharing_1994": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "bangladesh_training": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "digital_formalism": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "huang_on_li": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "care_time_use": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "mkandawire_tax": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "khan_settlements": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "formalisation_programme": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "industrial_park": {
+    "coverage": 1.0,
+    "missed": []
+   },
+   "agri_processing": {
+    "coverage": 1.0,
+    "missed": []
+   }
+  }
+ },
+ "log_final": [
+  {
+   "step": 0,
+   "move": "start",
+   "probe": null,
+   "score": 0.3558
+  },
+  {
+   "step": 1,
+   "move": "add",
+   "probe": "liability_account",
+   "score": 0.4358
+  },
+  {
+   "step": 2,
+   "move": "add",
+   "probe": "firm_absorptive",
+   "score": 0.5142
+  },
+  {
+   "step": 3,
+   "move": "add",
+   "probe": "four_digital_questions",
+   "score": 0.5858
+  },
+  {
+   "step": 4,
+   "move": "add",
+   "probe": "pilot_representativeness",
+   "score": 0.6458
+  },
+  {
+   "step": 5,
+   "move": "add",
+   "probe": "post_completion_operation",
+   "score": 0.7017
+  },
+  {
+   "step": 6,
+   "move": "add",
+   "probe": "enforcement_power",
+   "score": 0.7467
+  },
+  {
+   "step": 7,
+   "move": "add",
+   "probe": "historical_starting",
+   "score": 0.7917
+  },
+  {
+   "step": 8,
+   "move": "add",
+   "probe": "failure_reporting",
+   "score": 0.82
+  },
+  {
+   "step": 9,
+   "move": "add",
+   "probe": "who_decides_purpose",
+   "score": 0.84
+  },
+  {
+   "step": 10,
+   "move": "add",
+   "probe": "ordinary_implementation",
+   "score": 0.8517
+  },
+  {
+   "step": 11,
+   "move": "add",
+   "probe": "earmark_discretion",
+   "score": 0.8633
+  },
+  {
+   "step": 12,
+   "move": "add",
+   "probe": "household_total_cost",
+   "score": 0.875
+  },
+  {
+   "step": 13,
+   "move": "remove",
+   "probe": "seed_vision",
+   "score": 0.88
+  },
+  {
+   "step": 14,
+   "move": "remove",
+   "probe": "seed_institutions",
+   "score": 0.885
+  },
+  {
+   "step": 15,
+   "move": "remove",
+   "probe": "seed_decentral",
+   "score": 0.89
+  },
+  {
+   "step": 16,
+   "move": "remove",
+   "probe": "seed_digital",
+   "score": 0.895
+  },
+  {
+   "step": 17,
+   "move": "remove",
+   "probe": "seed_capital",
+   "score": 0.9
+  },
+  {
+   "step": 18,
+   "move": "remove",
+   "probe": "seed_private",
+   "score": 0.905
+  },
+  {
+   "step": 19,
+   "move": "add",
+   "probe": "performance_vs_capability",
+   "score": 0.91
+  }
+ ],
+ "framework": [
+  {
+   "id": "seed_inclusive",
+   "pillar": "P4",
+   "link": "distribution",
+   "type": "evidence",
+   "detects": [
+    "distribution"
+   ],
+   "text": "Do productivity gains reach excluded groups and underserved places?"
+  },
+  {
+   "id": "seed_agri",
+   "pillar": "P8",
+   "link": "transformation",
+   "type": "evidence",
+   "detects": [],
+   "text": "Is agricultural productivity improving as a foundation for wider development?"
+  },
+  {
+   "id": "seed_value",
+   "pillar": "P9",
+   "link": "transformation",
+   "type": "evidence",
+   "detects": [],
+   "text": "Are capabilities being built progressively along value chains?"
+  },
+  {
+   "id": "seed_resilience",
+   "pillar": "P10",
+   "link": "future_capacity",
+   "type": "evidence",
+   "detects": [
+    "external_dependency"
+   ],
+   "text": "Is there regional cooperation and capacity to withstand shocks?"
+  },
+  {
+   "id": "seed_mre",
+   "pillar": "P11",
+   "link": "outputs",
+   "type": "evidence",
+   "detects": [],
+   "text": "Are results monitored, reported and evaluated against SDG targets?"
+  },
+  {
+   "id": "liability_account",
+   "pillar": "P3",
+   "link": "distribution",
+   "type": "evidence",
+   "detects": [
+    "fiscal_mismatch",
+    "boundary_spillover",
+    "cost_displacement_household"
+   ],
+   "text": "Who supplies money, land, labour, time and risk-bearing; who gains; when do obligations fall due?",
+   "basis": "Resource-and-liability account (FuturePath revision)"
+  },
+  {
+   "id": "firm_absorptive",
+   "pillar": "P7",
+   "link": "transformation",
+   "type": "inference",
+   "detects": [
+    "org_capability_absent",
+    "task_specific_capacity"
+   ],
+   "text": "Can firms productively use the skills or inputs supplied, given machinery, suppliers, routines and working capital?",
+   "falsifier": "Trained workers' earnings and placement rise even in poorly organised firms.",
+   "basis": "Khan, Kabir & van Huellen, Bangladesh garments"
+  },
+  {
+   "id": "four_digital_questions",
+   "pillar": "P5",
+   "link": "access",
+   "type": "evidence",
+   "detects": [
+    "digital_formalism",
+    "reporting_burden",
+    "remedy_access"
+   ],
+   "text": "What can managers see, what can frontline workers accomplish, what must residents do, and is the problem resolved?",
+   "basis": "CAC 2024; grassroots burden-reduction regulations"
+  },
+  {
+   "id": "pilot_representativeness",
+   "pillar": "P11",
+   "link": "outcomes",
+   "type": "inference",
+   "detects": [
+    "selection_bias_pilot",
+    "transfer_conditions"
+   ],
+   "text": "Were pilot sites selected on characteristics (wealth, capacity, political attention) that differ from where the policy will scale?",
+   "falsifier": "Effects replicate in ordinary or adversely selected districts.",
+   "basis": "Wang & Yang, Policy Experimentation in China"
+  },
+  {
+   "id": "post_completion_operation",
+   "pillar": "P2",
+   "link": "durability_remedy",
+   "type": "evidence",
+   "detects": [
+    "post_project_operation",
+    "renewal_maintenance"
+   ],
+   "text": "Who funds and staffs recurrent operation, maintenance and replacement after the project closes?",
+   "basis": "Zhou Feizhou, project-based governance"
+  },
+  {
+   "id": "enforcement_power",
+   "pillar": "P2",
+   "link": "activation",
+   "type": "inference",
+   "detects": [
+    "power_enforcement",
+    "vested_blocking"
+   ],
+   "text": "Can the agency enforce conditions against influential beneficiaries, given the distribution of organisational power?",
+   "falsifier": "Conditions are enforced equally on powerful and weak beneficiaries.",
+   "basis": "Khan, political settlements"
+  },
+  {
+   "id": "historical_starting",
+   "pillar": "P1",
+   "link": "resources_commitments",
+   "type": "evidence",
+   "detects": [
+    "historical_structure",
+    "circular_attribution"
+   ],
+   "text": "Which observed outcomes (tax ratio, structure, networks) reflect inherited incorporation and market scale rather than current effort?",
+   "basis": "Mkandawire, tax effort"
+  },
+  {
+   "id": "failure_reporting",
+   "pillar": "P11",
+   "link": "durability_remedy",
+   "type": "inference",
+   "detects": [
+    "correction_delay",
+    "metric_gaming"
+   ],
+   "text": "Can implementers report failure without career penalty, and how long does it take from detection to correction?",
+   "falsifier": "Failures are reported and corrected quickly even where reporting carries career penalties.",
+   "basis": "Huang 2013 critique of Li"
+  },
+  {
+   "id": "who_decides_purpose",
+   "pillar": "P1",
+   "link": "recognition",
+   "type": "value",
+   "detects": [
+    "purpose_authority"
+   ],
+   "text": "Who defined the desired transformation and acceptable trade-offs, and could affected groups change them?",
+   "basis": "Sarr, Le Soleil 2026"
+  },
+  {
+   "id": "ordinary_implementation",
+   "pillar": "P11",
+   "link": "activation",
+   "type": "evidence",
+   "detects": [
+    "exceptional_effort",
+    "transfer_conditions"
+   ],
+   "text": "What staffing, budget and political attention did the pilot receive that scale-up will not?",
+   "basis": "Wang & Yang"
+  },
+  {
+   "id": "earmark_discretion",
+   "pillar": "P2",
+   "link": "activation",
+   "type": "inference",
+   "detects": [
+    "earmark_rigidity",
+    "task_specific_capacity"
+   ],
+   "text": "Do funding restrictions stop frontline units spending on the problems they actually face?",
+   "falsifier": "Units under tighter earmarks show no more routine-repair delay than comparable units.",
+   "basis": "Zhou Feizhou, rural education finance"
+  },
+  {
+   "id": "household_total_cost",
+   "pillar": "P6",
+   "link": "distribution",
+   "type": "evidence",
+   "detects": [
+    "cost_displacement_household",
+    "unpaid_care"
+   ],
+   "text": "Did the total cost of the outcome fall, or did part of it move to household payments and unpaid time?",
+   "basis": "Adesina, transformative social policy"
+  },
+  {
+   "id": "performance_vs_capability",
+   "pillar": "P11",
+   "link": "future_capacity",
+   "type": "evidence",
+   "detects": [
+    "outcome_vs_capability",
+    "renewal_maintenance"
+   ],
+   "text": "Could the result be reproduced after exceptional support ends? Separate immediate performance from retained capability.",
+   "basis": "Conversion process / performance / capability"
+  }
+ ],
+ "rejected": [
+  "agri_system",
+  "authority_obligation_match",
+  "blocking_diagnosis",
+  "boundary_expansion",
+  "decoy_dashboard",
+  "decoy_leadership",
+  "decoy_vision_statement",
+  "distribution_incidence",
+  "external_terms",
+  "independent_cause_definition",
+  "remedy_route",
+  "renewal_stop",
+  "reporting_load",
+  "results_payment_gaming",
+  "task_capacity",
+  "time_use",
+  "transfer_function",
+  "value_chain_step"
+ ],
+ "pillars": [
+  {
+   "id": "P1",
+   "name": "Flexible Long-Term Vision",
+   "revision": "Define public purposes, acceptable trade-offs and conditions for revising priorities."
+  },
+  {
+   "id": "P2",
+   "name": "Institutional Strengthening",
+   "revision": "Specify the task; match authority, finance, discretion and accountability to it."
+  },
+  {
+   "id": "P3",
+   "name": "Regional Decentralisation & Competition",
+   "revision": "Specify the division of authority, finance and obligations, including cross-region coordination."
+  },
+  {
+   "id": "P4",
+   "name": "Inclusive Productivity Growth",
+   "revision": "Trace who gains and who loses, by income, gender, place and generation."
+  },
+  {
+   "id": "P5",
+   "name": "Digital Inclusivity",
+   "revision": "Judge digital systems by completed services and burdens, not visibility."
+  },
+  {
+   "id": "P6",
+   "name": "Human-Centred Capital Allocation",
+   "revision": "Count household costs, unpaid work and service access in investment decisions."
+  },
+  {
+   "id": "P7",
+   "name": "Incremental Private Sector Growth",
+   "revision": "Assess capability across firms, suppliers, workers and agencies; attach support to credible conditions."
+  },
+  {
+   "id": "P8",
+   "name": "Agricultural Reform as a Foundation",
+   "revision": "Examine tenure, ecology, water, logistics, processing, finance and household labour together."
+  },
+  {
+   "id": "P9",
+   "name": "Incremental Value Addition",
+   "revision": "Identify the capability combination needed for the next, more valuable activity."
+  },
+  {
+   "id": "P10",
+   "name": "Regional Resilience",
+   "revision": "Assess bargaining options, maintenance capability, external dependencies and risk sharing."
+  },
+  {
+   "id": "P11",
+   "name": "Monitoring, Reporting & Evaluation",
+   "revision": "Build learning and remedy; test representativeness and rival explanations."
+  }
+ ],
+ "cases": [
+  {
+   "id": "china_pilots",
+   "split": "train",
+   "kind": "empirical",
+   "source": "Wang & Yang, Policy Experimentation in China (working paper)",
+   "summary": ">80% of pilots positively selected; exceptional local effort; little adjustment in central learning.",
+   "trap": "Pilot succeeded, so scale nationally.",
+   "mechanisms": [
+    "selection_bias_pilot",
+    "exceptional_effort",
+    "transfer_conditions"
+   ]
+  },
+  {
+   "id": "earmarked_education",
+   "split": "train",
+   "kind": "empirical",
+   "source": "Zhou Feizhou, 项目治国 (rural compulsory education case)",
+   "summary": "Specialised transfers and county financial control constrained routine school operations.",
+   "trap": "More auditable funding means better delivery.",
+   "mechanisms": [
+    "earmark_rigidity",
+    "post_project_operation",
+    "task_specific_capacity"
+   ]
+  },
+  {
+   "id": "tax_sharing_1994",
+   "split": "train",
+   "kind": "empirical",
+   "source": "Zhou Feizhou on the 1994 tax-sharing reform",
+   "summary": "Revenue recentralised while responsibilities stayed local; land-based off-budget finance followed.",
+   "trap": "Local officials simply borrowed too much.",
+   "mechanisms": [
+    "fiscal_mismatch",
+    "boundary_spillover",
+    "distribution"
+   ]
+  },
+  {
+   "id": "bangladesh_training",
+   "split": "train",
+   "kind": "empirical",
+   "source": "Khan, Kabir & van Huellen, Bangladesh garment sector",
+   "summary": "Training underperformed where firms could not use skills; results payments induced misreported placements.",
+   "trap": "Low returns mean training quality was poor.",
+   "mechanisms": [
+    "org_capability_absent",
+    "metric_gaming",
+    "task_specific_capacity"
+   ]
+  },
+  {
+   "id": "digital_formalism",
+   "split": "train",
+   "kind": "empirical",
+   "source": "CAC Oct 2024 notice; 2024 grassroots burden-reduction regulations",
+   "summary": "Proliferating apps and repeated reporting recognised as burdens.",
+   "trap": "More dashboards mean better governance.",
+   "mechanisms": [
+    "digital_formalism",
+    "reporting_burden",
+    "remedy_access"
+   ]
+  },
+  {
+   "id": "huang_on_li",
+   "split": "train",
+   "kind": "empirical",
+   "source": "Huang 2013, critique of Li's 'A tale of two political systems'",
+   "summary": "Eventual reversal of a damaging policy does not prove superior adaptability.",
+   "trap": "The system corrected itself, so it is adaptive.",
+   "mechanisms": [
+    "correction_delay",
+    "circular_attribution",
+    "remedy_access"
+   ]
+  },
+  {
+   "id": "care_time_use",
+   "split": "train",
+   "kind": "empirical",
+   "source": "China 2024 time-use survey; Adesina",
+   "summary": "Women participants averaged 3h29m daily unpaid work vs 1h52m for men.",
+   "trap": "Fiscal saving equals efficiency.",
+   "mechanisms": [
+    "unpaid_care",
+    "cost_displacement_household",
+    "distribution"
+   ]
+  },
+  {
+   "id": "mkandawire_tax",
+   "split": "test",
+   "kind": "empirical",
+   "source": "Mkandawire, tax effort and colonial incorporation",
+   "summary": "Tax performance reflects inherited economic structure, not only effort.",
+   "trap": "Low tax ratio shows weak governmental will.",
+   "mechanisms": [
+    "historical_structure",
+    "circular_attribution",
+    "transfer_conditions"
+   ]
+  },
+  {
+   "id": "khan_settlements",
+   "split": "test",
+   "kind": "empirical",
+   "source": "Khan, political settlements",
+   "summary": "Competent agencies fail to enforce conditions against powerful beneficiaries.",
+   "trap": "Train the staff and the rules will work.",
+   "mechanisms": [
+    "power_enforcement",
+    "vested_blocking"
+   ]
+  },
+  {
+   "id": "formalisation_programme",
+   "split": "test",
+   "kind": "illustrative",
+   "source": "Hypothetical from the six-directions discussion",
+   "summary": "Registration rises; enterprise outcomes flat.",
+   "trap": "Registrations rose, so the programme worked.",
+   "mechanisms": [
+    "reporting_burden",
+    "cost_displacement_household",
+    "outcome_vs_capability",
+    "purpose_authority",
+    "distribution"
+   ]
+  },
+  {
+   "id": "industrial_park",
+   "split": "test",
+   "kind": "illustrative",
+   "source": "Hypothetical from the boundaries discussion",
+   "summary": "Park shows investment and exports inside its boundary.",
+   "trap": "Exports rose inside the park, so it succeeded.",
+   "mechanisms": [
+    "boundary_spillover",
+    "external_dependency",
+    "renewal_maintenance",
+    "cost_displacement_household"
+   ]
+  },
+  {
+   "id": "agri_processing",
+   "split": "test",
+   "kind": "illustrative",
+   "source": "Hypothetical from the Khan discussion",
+   "summary": "Training delivered; machinery unreliable, supply erratic, capital late.",
+   "trap": "Producers need more training.",
+   "mechanisms": [
+    "org_capability_absent",
+    "task_specific_capacity",
+    "post_project_operation"
+   ]
+  }
+ ]
+}

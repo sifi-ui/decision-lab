@@ -1,0 +1,13 @@
+{"version":"v0-2024","note":"Original 2024 FuturePath: one generic question per component.","probes":[
+ {"id":"seed_vision","pillar":"P1","link":"resources_commitments","type":"value","detects":[],"text":"Is there a durable long-term development vision that allows policy flexibility?"},
+ {"id":"seed_institutions","pillar":"P2","link":"activation","type":"evidence","detects":[],"text":"Are implementing institutions transparent, accountable and coordinated?"},
+ {"id":"seed_decentral","pillar":"P3","link":"activation","type":"evidence","detects":[],"text":"Do subnational areas have scope to experiment and compete?"},
+ {"id":"seed_inclusive","pillar":"P4","link":"distribution","type":"evidence","detects":["distribution"],"text":"Do productivity gains reach excluded groups and underserved places?"},
+ {"id":"seed_digital","pillar":"P5","link":"access","type":"evidence","detects":[],"text":"Does the population have access to digital capabilities?"},
+ {"id":"seed_capital","pillar":"P6","link":"resources_commitments","type":"evidence","detects":[],"text":"Is investment linked to skills, employment and reskilling?"},
+ {"id":"seed_private","pillar":"P7","link":"transformation","type":"evidence","detects":[],"text":"Are private-sector reforms sequenced to institutional conditions?"},
+ {"id":"seed_agri","pillar":"P8","link":"transformation","type":"evidence","detects":[],"text":"Is agricultural productivity improving as a foundation for wider development?"},
+ {"id":"seed_value","pillar":"P9","link":"transformation","type":"evidence","detects":[],"text":"Are capabilities being built progressively along value chains?"},
+ {"id":"seed_resilience","pillar":"P10","link":"future_capacity","type":"evidence","detects":["external_dependency"],"text":"Is there regional cooperation and capacity to withstand shocks?"},
+ {"id":"seed_mre","pillar":"P11","link":"outputs","type":"evidence","detects":[],"text":"Are results monitored, reported and evaluated against SDG targets?"}
+]}
