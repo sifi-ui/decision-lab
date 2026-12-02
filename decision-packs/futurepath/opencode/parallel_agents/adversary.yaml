@@ -5,7 +5,7 @@ description: "Attack draft FuturePath findings through distinct lenses, in paral
 timeout_minutes: 45
 failure_behavior: continue
 max_instances: 4
-default_model: "anthropic/claude-sonnet-4-5"
+default_model: "anthropic/claude-sonnet-5-5"
 
 subagent_suffix_prompt: |
   Write summary.md with exactly these sections, even if the attack failed:
@@ -40,4 +40,4 @@ summarizer_prompt: |
   Do NOT judge which objections are right. The orchestrator decides.
   Never add facts that are not in the summaries.
 
-summarizer_model: "anthropic/claude-sonnet-4-5"
+summarizer_model: "anthropic/claude-sonnet-5-5"

@@ -5,7 +5,7 @@ description: "Answer groups of FuturePath probes from the case documents, in par
 timeout_minutes: 60
 failure_behavior: continue
 max_instances: 6
-default_model: "anthropic/claude-sonnet-4-5"
+default_model: "anthropic/claude-sonnet-5-5"
 
 subagent_suffix_prompt: |
   Write summary.md with exactly these sections, even if the review failed:
@@ -42,4 +42,4 @@ summarizer_prompt: |
   Do NOT resolve contradictions and do NOT pick a verdict. The orchestrator decides.
   Never add facts that are not in the summaries.
 
-summarizer_model: "anthropic/claude-sonnet-4-5"
+summarizer_model: "anthropic/claude-sonnet-5-5"

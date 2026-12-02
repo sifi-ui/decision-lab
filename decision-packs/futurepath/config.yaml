@@ -2,7 +2,7 @@ name: futurepath
 description: 'FuturePath: evidence-disciplined review of development plans, with a
   self-testing, hill-climbed diagnostic framework'
 docker_image_name: dlab-futurepath
-default_model: anthropic/claude-opus-4-5
+default_model: anthropic/claude-opus-5-5
 requires_data: true
 requires_prompt: true
 
