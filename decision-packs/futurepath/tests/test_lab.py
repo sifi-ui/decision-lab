@@ -1,4 +1,5 @@
 import json
+from itertools import pairwise
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,29 @@ class TestEvaluate(unittest.TestCase):
         self.assertGreater(one, two)
 
 
+class TestValidation(unittest.TestCase):
+    def test_bundled_data_is_valid(self):
+        lab.bundle([], [])
+
+    def test_unknown_ids_do_not_inflate_score(self):
+        ghost = probe("x", ["m1", "m2"], pillar="ghost", link="ghost")
+        r = lab.evaluate([ghost], CASES, LINKS, PILLARS)
+        self.assertEqual((r["links"], r["pillars"]), (0, 0))
+        self.assertLessEqual(r["score"], 1.0)
+
+    def test_empty_mechanisms_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Fix:"):
+            lab.validate_cases([dict(NEW_CASE, mechanisms=[])], "cases")
+
+    def test_unknown_split_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Fix:"):
+            lab.validate_cases([dict(NEW_CASE, split="dev")], "cases")
+
+    def test_score_never_negative(self):
+        many = [probe(f"p{i}", [], type_="bogus") for i in range(500)]
+        self.assertEqual(lab.evaluate(many, CASES, LINKS, PILLARS)["score"], 0.0)
+
+
 class TestHillclimb(unittest.TestCase):
     def test_improves_and_rejects_decoys(self):
         pool = [probe("good", ["m1", "m2"], pillar="P2", link="b"),
@@ -51,6 +75,28 @@ class TestHillclimb(unittest.TestCase):
         self.assertNotIn("decoy", ids)
         self.assertNotIn("empty", ids)
         self.assertGreater(log[-1]["score"], s0)
+
+    def test_holdout_gate_vetoes_regression(self):
+        # Removing "keeper" helps dev (parsimony) but drops holdout coverage of m2.
+        keeper = probe("keeper", ["m2"])
+        dev_case = [{"id": "d", "mechanisms": ["m1"]}]
+        holdout = [{"id": "h", "mechanisms": ["m2"]}]
+        final, log = lab.hillclimb([keeper], [probe("good", ["m1"])], dev_case, LINKS, PILLARS, holdout=holdout)
+        self.assertIn("keeper", {p["id"] for p in final})
+        self.assertIn("holdout regressed", [s.get("reason") for s in log])
+        ungated, _ = lab.hillclimb([keeper], [probe("good", ["m1"])], dev_case, LINKS, PILLARS)
+        self.assertNotIn("keeper", {p["id"] for p in ungated})
+
+    def test_history_follows_transitions(self):
+        _, log = lab.hillclimb([], [probe("good", ["m1"])], CASES, LINKS, PILLARS)
+        hist = lab.run_history(log)
+        self.assertEqual(hist[0], "start")
+        self.assertEqual(hist[-1], "done")
+        self.assertTrue(set(pairwise(hist)) <= lab.TRANSITIONS)
+
+    def test_shadowing_ids_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Fix:"):
+            lab.hillclimb([probe("x", [])], [probe("x", ["m1"])], CASES, LINKS, PILLARS)
 
     def test_real_data_loads_and_climbs(self):
         pool, seed = lab.load("pool.json"), lab.load("seed.json")["probes"]

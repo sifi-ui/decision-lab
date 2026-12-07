@@ -72,11 +72,13 @@ Record each document's institutional position: central authority, local implemen
 
 ## 7. Benchmark formats (futurepath_lib)
 
-Commands:
-- `python -m futurepath_lib.lab vocab` lists mechanism tags and the probes that detect them.
-- `python -m futurepath_lib.lab run --out <DIR> [--extra-cases <F>] [--extra-probes <F>]` validates, fits and writes `result.json` and `framework.md`.
-- `python -m futurepath_lib.lab check-case <F>` reports whether proposed cases break the current framework.
-- `python -m futurepath_lib.render_html <DIR>` writes `report.html`.
+Commands (the canonical list is `COMMANDS` in `futurepath_lib/lab.py`; `python -m futurepath_lib.lab --help` prints it):
+- `python -m futurepath_lib.lab run --out DIR [--extra-cases F ...] [--extra-probes F ...]` validates every input, climbs on the `train` split with the `test` split as a holdout gate, fits on all cases, and writes `result.json` and `framework.md`.
+- `python -m futurepath_lib.lab vocab [--extra-probes F ...]` lists mechanism tags and the probes that detect them.
+- `python -m futurepath_lib.lab check-case F [--extra-probes F ...]` reports whether proposed cases break the current framework.
+- `python -m futurepath_lib.render_html DIR` writes `report.html`.
+
+Invalid input stops the lab with a message ending in `Fix:`. Ids are snake_case (letters, digits, underscores, starting with a letter) and unique across seed probes, pool probes and cases. `split` is `train` or `test`; `kind` is `empirical`, `illustrative` or `review`; `pillar` and `link` must exist; a case lists at least one mechanism.
 
 A proposed case file is a JSON list:
 
