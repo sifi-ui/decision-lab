@@ -32,11 +32,11 @@ dlab --dpack ./my-dpack --data ./data \
 
 ### Naming
 
-Session directories are auto-numbered: `analysis-001`, `analysis-002`, etc. The sequence number auto-increments based on existing directories.
+Session directories are auto-numbered `dlab-{name}-workdir-001`, `dlab-{name}-workdir-002`, etc. (`{name}` is the decision-pack name). The sequence number auto-increments based on existing directories. Examples below use `analysis-001` for brevity.
 
 ## .state.json
 
-Each session stores metadata:
+Each session stores metadata and its status history:
 
 ```json
 {
@@ -44,7 +44,14 @@ Each session stores metadata:
   "config_dir": "/path/to/dpack",
   "work_dir": "/path/to/analysis-001",
   "data_dir": "/path/to/original/data",
-  "status": "created"
+  "status": "completed",
+  "history": [
+    {"status": "created", "at": "2026-12-07T10:00:00+00:00"},
+    {"status": "running", "at": "2026-12-07T10:00:01+00:00"},
+    {"status": "completed", "at": "2026-12-07T10:05:12+00:00"}
+  ],
+  "pid": null,
+  "exit_code": 0
 }
 ```
 
@@ -54,15 +61,50 @@ Each session stores metadata:
 | `config_dir` | Absolute path to the decision-pack config |
 | `work_dir` | Absolute path to this session's work directory |
 | `data_dir` | Original data path(s) before copying |
-| `status` | Session status (`created`) |
+| `status` | Current status (see the state machine below) |
+| `history` | Every status the session has been in, oldest first |
+| `pid` | Process running the session while `running`, else `null` |
+| `exit_code` | Exit code of the last run |
+
+The file is written atomically (temp file + rename), so it is never half-written.
+
+## State Machine
+
+`dlab/session.py` defines `Status` and the transition table `TRANSITIONS`.
+`advance(work_dir, new_status)` is the only way to change the status: it refuses a
+move that is not in the table (`ValueError` ending in `Fix:`) and appends the move to
+`history`. The table is checked against the TLA+ spec
+`golden/specs/session/Session.tla` by `tests/golden/g*_*/test_conformance.py`.
+
+| From | To | When |
+|------|----|------|
+| `created` | `running` | opencode (and, in Docker mode, the pre-run hooks) starts |
+| `created` | `failed` | setup failed after the work dir was made (image build, container start) |
+| `created` | `interrupted` | Ctrl+C / SIGTERM during setup |
+| `running` | `completed` | opencode exited 0 |
+| `running` | `failed` | opencode or a pre-run hook exited non-zero |
+| `running` | `interrupted` | Ctrl+C / SIGTERM, or a crashed run found on resume |
+| `failed` | `running` | resumed with `--continue-dir` |
+| `interrupted` | `running` | resumed with `--continue-dir` |
+
+`completed` is final. The spec also proves `ResumeNeverDestroysState` (resume never
+shrinks the log or reopens a completed session) and that every session eventually
+settles.
 
 ## Session Lifecycle
 
-### 1. Config Loaded
+### 1. Config Loaded and Inputs Validated
 
 - decision-pack directory validated (config.yaml, docker/, opencode/)
-- `.env` auto-detected from decision-pack directory
-- Hooks normalized (string to list)
+- `name`, `docker_image_name` and hook script names validated (`dlab/names.py`): no
+  path separators, `..`, or shell characters
+- `.env` auto-detected from decision-pack directory and parsed (`dlab/envfile.py`)
+- `--data`, `--prompt`/`--prompt-file`, `--model` (or `default_model`) and
+  `--continue-dir` validated
+- Model/API-key preflight
+
+Only after all of this does dlab check for Docker (or, with `--no-sandboxing`, for
+the `opencode` binary). Nothing is created or changed before then.
 
 ### 2. Session Created
 
@@ -71,7 +113,7 @@ Each session stores metadata:
 - opencode config copied from decision-pack to `{session}/.opencode/`
 - Hook scripts copied to `{session}/_hooks/`
 - Git repo initialized (prevents opencode config traversal)
-- `.state.json` written
+- `.state.json` written with status `created`
 
 ### 3. Image Built
 
@@ -87,14 +129,18 @@ Each session stores metadata:
 
 ### 5. Hooks & Agent
 
-- Pre-run hooks execute inside container
-- opencode runs with prompt and model
-- Post-run hooks execute inside container
+- Status becomes `running` (with this process's `pid`)
+- Pre-run hooks execute inside container (a failure ends the run as `failed`)
+- opencode runs with prompt and model; output is appended to `_opencode_logs/main.log`
+- Post-run hooks execute inside container (a failure is only a warning)
 
 ### 6. Cleanup
 
 - File ownership fixed (`chown` to host user inside container)
 - Container stopped and removed
+- Status becomes `completed`, `failed` or `interrupted`
+
+With `--no-sandboxing` steps 3, 4 and the hooks are skipped; opencode runs on the host.
 
 ## Data Handling
 
@@ -136,18 +182,32 @@ dlab --dpack ./prompt-only-dpack --prompt "Write a poem"
 
 ## Continue Mode
 
-Resume an interrupted session:
+Resume a failed or interrupted session:
 
 ```bash
 dlab --dpack ./my-dpack --continue-dir ./analysis-001 --prompt "Continue"
 ```
 
-This:
-1. Refreshes `.opencode/` config from the decision-pack (agent prompts may have changed)
-2. Refreshes hook scripts from the decision-pack
-3. Runs opencode in the existing work directory (data preserved)
+Before touching anything, dlab checks that the directory:
 
-Cannot be combined with `--data`.
+1. exists and has `_opencode_logs/` and a readable `.state.json`;
+2. belongs to the same decision-pack (`dpack_name` matches config.yaml);
+3. is not `completed` (start a new session instead);
+4. is not `running` in a live process (its recorded `pid`).
+
+Any failure is refused with a message ending in `Fix:` and the directory is left as
+it was. Then dlab asks for confirmation (or, with `--work-dir NEW`, copies the session
+to `NEW` and resumes the copy, leaving the original untouched) and:
+
+1. marks a session left `running` by a dead process as `interrupted`;
+2. atomically replaces `.opencode/` and `_hooks/` with the decision-pack's current
+   versions (agent prompts may have changed);
+3. moves the status to `running` and runs opencode in the existing work directory with
+   the new prompt. Data, outputs, `.state.json` history and `main.log` are kept; new
+   log lines are appended.
+
+opencode starts a new conversation in the same directory; it sees all files from the
+earlier run. Cannot be combined with `--data`.
 
 ## Session Artifacts
 
@@ -184,8 +244,8 @@ ls -la analysis-*
 # View session state
 cat analysis-001/.state.json | python -m json.tool
 
-# Remove a session (may need sudo for Docker-created files)
-sudo rm -rf analysis-001
+# Remove a session (files are chowned back to you when a Docker run ends)
+rm -rf analysis-001
 
 # Monitor a session
 dlab connect analysis-001
@@ -199,15 +259,16 @@ dlab timeline analysis-001
 ### Work directory already exists
 
 ```
-Error: Work directory already exists
+Oops, work directory ./analysis-001 already exists.
+Fix: choose another --work-dir, or remove it with: rm -rf ./analysis-001
 ```
 
-Use a different `--work-dir` or remove the existing directory.
+The existing directory is never modified.
 
 ### Data path not found
 
 ```
-Error: Data path does not exist: /path/to/data
+Error: Data path does not exist: /path/to/data. Fix: pass an existing file or directory.
 ```
 
 Check the path. With multiple `--data` paths, each is validated independently.

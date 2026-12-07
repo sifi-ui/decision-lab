@@ -3,6 +3,8 @@ Tests for dlab.session module.
 """
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +19,14 @@ from dlab.session import (
     copy_opencode_config,
     create_session,
     get_next_sequence_number,
+    TRANSITIONS,
+    Status,
+    advance,
     load_state,
+    recover_if_crashed,
     save_state,
     setup_opencode_config,
+    validate_resume,
 )
 
 
@@ -130,6 +137,7 @@ class TestSaveAndLoadState:
         state: dict[str, Any] = {
             "work_dir": str(work_dir),
             "status": "running",
+            "history": [{"status": "created"}, {"status": "running"}],
             "extra": {"nested": "data"},
         }
 
@@ -528,3 +536,106 @@ class TestCreateSessionNoData:
         state: dict[str, Any] = create_session(config, [str(f)], base_dir=str(tmp_path))
         work_path: Path = Path(state["work_dir"])
         assert (work_path / "data" / "input.csv").exists()
+
+
+def _session_dir(tmp_path: Path, status: str, dpack_name: str = "test-dpack", pid: int | None = None) -> Path:
+    """Write a minimal session work directory in the given status."""
+    work: Path = tmp_path / "session"
+    (work / "_opencode_logs").mkdir(parents=True)
+    (work / "_opencode_logs" / "main.log").write_text("earlier line\n")
+    save_state(work, {"dpack_name": dpack_name, "status": status, "pid": pid,
+                      "history": [{"status": status}]})
+    return work
+
+
+class TestStateMachine:
+    """advance() enforces TRANSITIONS and records history."""
+
+    def test_every_status_is_in_the_table(self) -> None:
+        """Every status appears in some transition."""
+        used: set[str] = {s for pair in TRANSITIONS for s in pair}
+        assert used == {s.value for s in Status}
+
+    def test_legal_moves_append_history(self, tmp_path: Path) -> None:
+        """created -> running -> failed -> running -> completed is recorded in order."""
+        work: Path = _session_dir(tmp_path, "created")
+        for status in ("running", "failed", "running", "completed"):
+            advance(work, status)
+        state: dict[str, Any] = load_state(work)
+        assert [h["status"] for h in state["history"]] == ["created", "running", "failed", "running", "completed"]
+        assert state["status"] == "completed"
+
+    @pytest.mark.parametrize("old, new", [
+        ("completed", "running"), ("created", "completed"), ("failed", "completed"), ("running", "created"),
+    ])
+    def test_illegal_moves_refused(self, tmp_path: Path, old: str, new: str) -> None:
+        """A move outside TRANSITIONS raises with a Fix and leaves the file untouched."""
+        work: Path = _session_dir(tmp_path, old)
+        before: str = (work / ".state.json").read_text()
+        with pytest.raises(ValueError, match="Fix:"):
+            advance(work, new)
+        assert (work / ".state.json").read_text() == before
+
+    def test_unknown_status_rejected(self, tmp_path: Path) -> None:
+        """A state file with an unknown status is refused."""
+        work: Path = _session_dir(tmp_path, "created")
+        (work / ".state.json").write_text(json.dumps({"status": "weird"}))
+        with pytest.raises(ValueError, match="unknown status.*Fix:"):
+            load_state(work)
+
+    def test_legacy_state_without_history(self, tmp_path: Path) -> None:
+        """A pre-history state file gets a one-entry history."""
+        work: Path = _session_dir(tmp_path, "created")
+        (work / ".state.json").write_text(json.dumps({"status": "created", "dpack_name": "x"}))
+        assert load_state(work)["history"] == [{"status": "created"}]
+
+
+class TestValidateResume:
+    """validate_resume() checks everything and changes nothing."""
+
+    @pytest.mark.parametrize("status", ["created", "failed", "interrupted"])
+    def test_resumable(self, tmp_path: Path, status: str) -> None:
+        work: Path = _session_dir(tmp_path, status)
+        before: str = (work / ".state.json").read_text()
+        assert validate_resume(str(work), "test-dpack")["status"] == status
+        assert (work / ".state.json").read_text() == before
+
+    def test_completed_refused(self, tmp_path: Path) -> None:
+        work: Path = _session_dir(tmp_path, "completed")
+        with pytest.raises(ValueError, match="already completed.*Fix:"):
+            validate_resume(str(work), "test-dpack")
+
+    def test_foreign_refused(self, tmp_path: Path) -> None:
+        work: Path = _session_dir(tmp_path, "failed", dpack_name="other")
+        with pytest.raises(ValueError, match="belongs to decision-pack 'other'.*Fix:"):
+            validate_resume(str(work), "test-dpack")
+
+    def test_not_a_session_refused(self, tmp_path: Path) -> None:
+        plain: Path = tmp_path / "plain"
+        plain.mkdir()
+        with pytest.raises(ValueError, match="not a dlab work directory.*Fix:"):
+            validate_resume(str(plain), "test-dpack")
+        with pytest.raises(ValueError, match="not found.*Fix:"):
+            validate_resume(str(tmp_path / "missing"), "test-dpack")
+
+    def test_live_running_refused(self, tmp_path: Path) -> None:
+        """A session whose recorded pid is alive is refused."""
+        proc: subprocess.Popen[bytes] = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            work: Path = _session_dir(tmp_path, "running", pid=proc.pid)
+            with pytest.raises(ValueError, match="still running.*Fix:"):
+                validate_resume(str(work), "test-dpack")
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_crashed_running_recovered(self, tmp_path: Path) -> None:
+        """A session left running by a dead process becomes interrupted on recovery."""
+        proc: subprocess.Popen[bytes] = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        work: Path = _session_dir(tmp_path, "running", pid=proc.pid)
+        validate_resume(str(work), "test-dpack")
+        state: dict[str, Any] = recover_if_crashed(work)
+        assert state["status"] == "interrupted"
+        assert [h["status"] for h in state["history"]] == ["running", "interrupted"]
+        assert (work / "_opencode_logs" / "main.log").read_text() == "earlier line\n"

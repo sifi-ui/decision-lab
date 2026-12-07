@@ -17,6 +17,7 @@ import os
 import re
 from pathlib import Path
 
+from dlab import envfile
 from dlab.create_dpack import KNOWN_PROVIDER_ENVS, get_model_list, get_provider_env_vars
 
 
@@ -25,38 +26,6 @@ from dlab.create_dpack import KNOWN_PROVIDER_ENVS, get_model_list, get_provider_
 _MODEL_PATTERN: re.Pattern[str] = re.compile(
     r"\b([a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+)\b(?!/)"
 )
-
-
-def parse_env_file(env_file: str | None) -> dict[str, str]:
-    """
-    Parse a .env file into a key-value dict.
-
-    Parameters
-    ----------
-    env_file : str | None
-        Path to .env file, or None.
-
-    Returns
-    -------
-    dict[str, str]
-        Parsed environment variables. Empty dict if env_file is None
-        or file does not exist.
-    """
-    if not env_file:
-        return {}
-    path: Path = Path(env_file)
-    if not path.exists():
-        return {}
-
-    env: dict[str, str] = {}
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, _, value = line.partition("=")
-        value = value.strip().strip("'\"")
-        env[key.strip()] = value
-    return env
 
 
 def get_available_providers(env_vars: dict[str, str]) -> set[str]:
@@ -175,7 +144,7 @@ def preflight_check(
     env_vars: dict[str, str] = {}
     if no_sandboxing:
         env_vars.update(os.environ)
-    env_vars.update(parse_env_file(env_file))
+    env_vars.update(envfile.load(env_file))
     available: set[str] = get_available_providers(env_vars)
 
     # Validate orchestrator model name
@@ -328,7 +297,7 @@ def process_opencode_dir(
     env_vars: dict[str, str] = {}
     if no_sandboxing:
         env_vars.update(os.environ)
-    env_vars.update(parse_env_file(env_file))
+    env_vars.update(envfile.load(env_file))
     available: set[str] = get_available_providers(env_vars)
 
     orchestrator_provider: str = orchestrator_model.split("/")[0]

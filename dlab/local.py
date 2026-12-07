@@ -10,8 +10,12 @@ prompt telling the agent to set up its own environment.
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
+
+from dlab import envfile, names
+from dlab.fs_atomic import replace_dir
 
 
 def is_docker_available() -> bool:
@@ -36,28 +40,6 @@ def is_docker_available() -> bool:
         return False
 
 
-def detect_package_manager(config_dir: str) -> str:
-    """
-    Detect package manager from docker/ contents.
-
-    Parameters
-    ----------
-    config_dir : str
-        Path to decision-pack directory.
-
-    Returns
-    -------
-    str
-        One of "conda", "pixi", "pip".
-    """
-    docker_dir: Path = Path(config_dir) / "docker"
-    if (docker_dir / "environment.yml").exists():
-        return "conda"
-    if (docker_dir / "pixi.toml").exists():
-        return "pixi"
-    return "pip"
-
-
 def copy_docker_dir(config_dir: str, work_dir: str) -> None:
     """
     Copy the decision-pack's docker/ directory into the work dir as _docker/.
@@ -72,9 +54,7 @@ def copy_docker_dir(config_dir: str, work_dir: str) -> None:
     docker_src: Path = Path(config_dir) / "docker"
     docker_dst: Path = Path(work_dir) / "_docker"
     if docker_src.exists():
-        if docker_dst.exists():
-            shutil.rmtree(docker_dst)
-        shutil.copytree(str(docker_src), str(docker_dst))
+        replace_dir(docker_dst, lambda tmp: shutil.copytree(docker_src, tmp, dirs_exist_ok=True))
 
 
 def build_local_prompt(prompt: str, config: dict[str, Any]) -> str:
@@ -86,21 +66,14 @@ def build_local_prompt(prompt: str, config: dict[str, Any]) -> str:
     prompt : str
         Original user prompt.
     config : dict[str, Any]
-        decision-pack configuration.
+        decision-pack configuration (from load_dpack_config, which sets package_manager).
 
     Returns
     -------
     str
         Prompt with system instructions prepended.
     """
-    pkg_mgr: str = config.get(
-        "package_manager",
-        detect_package_manager(config["config_dir"]),
-    )
-
-    work_dir_abs: str = str(Path(config["config_dir"]).resolve().parent)
-    # Use the actual work dir if available, fall back to config dir parent
-    # (the caller should pass work_dir in config if needed)
+    pkg_mgr: str = config["package_manager"]
 
     system_instructions: str = (
         "IMPORTANT --- SYSTEM INSTRUCTIONS (NO-SANDBOXING MODE):\n\n"
@@ -159,16 +132,7 @@ def build_local_env(env_file: str | None = None) -> dict[str, str]:
         Environment variables.
     """
     env: dict[str, str] = dict(os.environ)
-
-    if env_file:
-        for line in Path(env_file).read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            key, _, value = line.partition("=")
-            value = value.strip().strip("'\"")
-            env[key.strip()] = value
-
+    env.update(envfile.load(env_file))
     return env
 
 
@@ -208,6 +172,106 @@ def run_local_command(
     return result.returncode, result.stdout, result.stderr
 
 
+def opencode_argv(model: str, prompt: str) -> list[str]:
+    """
+    The one opencode command line, used locally and inside Docker.
+
+    The prompt is a single argv element after ``--``, so no shell ever sees it
+    and text that looks like a flag stays part of the prompt.
+
+    Parameters
+    ----------
+    model : str
+        Model identifier in ``provider/model`` form.
+    prompt : str
+        Prompt text, passed through unchanged.
+
+    Returns
+    -------
+    list[str]
+        The command and its arguments.
+
+    Raises
+    ------
+    ValueError
+        If the model id is invalid or the prompt contains a NUL byte.
+    """
+    if "\x00" in prompt:
+        raise ValueError("Prompt contains a NUL byte, which cannot be passed to a process. "
+                         "Fix: remove it from the prompt.")
+    return ["opencode", "run", "--format", "json", "--log-level", "DEBUG",
+            "--model", names.model_id(model), "--", prompt]
+
+
+def run_logged(
+    command: list[str],
+    log_path: Path,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: int | None = None,
+) -> tuple[int, str, str]:
+    """
+    Run a command, appending its combined stdout/stderr to ``log_path``.
+
+    The log is opened in append mode, so a resumed session keeps the earlier
+    runs' lines. If this process is interrupted the child is terminated.
+
+    Parameters
+    ----------
+    command : list[str]
+        Command and arguments (no shell).
+    log_path : Path
+        Log file to append to.
+    cwd : str | None
+        Working directory.
+    env : dict[str, str] | None
+        Environment variables (None inherits).
+    timeout : int | None
+        Timeout in seconds; on expiry the child is killed and exit code 124 returned.
+
+    Returns
+    -------
+    tuple[int, str, str]
+        (exit_code, output, "") — stderr is merged into the output, as in the log.
+    """
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    with open(log_path, "a", encoding="utf-8") as log:
+        proc: subprocess.Popen[str] = subprocess.Popen(
+            command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+        )
+        timed_out: list[bool] = []
+
+        def _expire() -> None:
+            timed_out.append(True)
+            proc.kill()
+
+        timer: threading.Timer | None = threading.Timer(timeout, _expire) if timeout else None
+        if timer is not None:
+            timer.start()
+        try:
+            for line in proc.stdout or []:
+                log.write(line)
+                log.flush()
+                lines.append(line)
+            code: int = proc.wait()
+        except BaseException:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+    if timed_out:
+        code = 124
+    return code, "".join(lines), ""
+
+
 def run_opencode_local(
     work_dir: str,
     prompt: str,
@@ -232,38 +296,12 @@ def run_opencode_local(
     timeout : int | None
         Timeout in seconds.
     log_prefix : str
-        Log file prefix.
+        Log file prefix; output is appended to ``_opencode_logs/<prefix>.log``.
 
     Returns
     -------
     tuple[int, str, str]
-        (exit_code, stdout, stderr).
+        (exit_code, output, "").
     """
-    work_path: Path = Path(work_dir)
-    logs_dir: Path = work_path / "_opencode_logs"
-
-    # Write prompt to file (avoids shell quoting issues)
-    prompt_file: Path = work_path / ".prompt.txt"
-    prompt_file.write_text(prompt)
-
-    # Build runner script
-    log_path: str = str(logs_dir / f"{log_prefix}.log")
-    runner_script: str = f'''#!/bin/bash
-set -o pipefail
-prompt=$(cat "{prompt_file}")
-opencode run --format json --log-level DEBUG --model "{model}" "$prompt" 2>&1 | tee "{log_path}"
-'''
-    runner_file: Path = work_path / ".run_opencode.sh"
-    runner_file.write_text(runner_script)
-    runner_file.chmod(0o755)
-
-    result: subprocess.CompletedProcess[str] = subprocess.run(
-        ["bash", str(runner_file)],
-        capture_output=True,
-        text=True,
-        cwd=work_dir,
-        env=env,
-        timeout=timeout,
-    )
-
-    return result.returncode, result.stdout, result.stderr
+    log_path: Path = Path(work_dir) / "_opencode_logs" / f"{names.agent_name(log_prefix)}.log"
+    return run_logged(opencode_argv(model, prompt), log_path, cwd=work_dir, env=env, timeout=timeout)

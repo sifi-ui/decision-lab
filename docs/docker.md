@@ -93,15 +93,23 @@ docker run -d \
 
 ### Executing
 
-Commands run via `docker exec`:
+Commands run via `docker exec` as argument lists; no shell ever sees config text or the prompt:
 
 ```bash
-# Hooks
-docker exec {container} bash -c "/workspace/_hooks/deploy_modal.sh"
+# Hooks (script names are validated as plain file names at config load)
+docker exec {container} bash /workspace/_hooks/deploy_modal.sh
 
-# opencode
-docker exec {container} opencode run --model {model} --prompt "{prompt}"
+# opencode: the prompt is one argv element after `--`
+docker exec -w /workspace {container} opencode run --format json --log-level DEBUG --model {model} -- "{prompt}"
 ```
+
+dlab reads opencode's combined stdout/stderr on the host and **appends** it to
+`{work_dir}/_opencode_logs/main.log`, so a resumed session keeps earlier runs' lines.
+The same command line (`dlab.local.opencode_argv`) is used in `--no-sandboxing` mode.
+
+The container name is the work directory's basename and the image name is
+`docker_image_name` from config.yaml; both are validated (`dlab/names.py`) before
+anything is created.
 
 ### File Ownership
 

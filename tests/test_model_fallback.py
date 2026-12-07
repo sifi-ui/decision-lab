@@ -3,51 +3,35 @@
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from dlab.model_fallback import (
     apply_model_fallback,
     find_model_strings,
     get_available_providers,
-    parse_env_file,
     preflight_check,
     process_opencode_dir,
 )
 
 
-class TestParseEnvFile:
-    """Tests for parse_env_file()."""
+class TestEnvFileOwner:
+    """preflight_check reads .env through dlab.envfile (quotes, export prefix, comments)."""
 
-    def test_none_returns_empty(self) -> None:
-        assert parse_env_file(None) == {}
-
-    def test_missing_file_returns_empty(self, tmp_path: Path) -> None:
-        assert parse_env_file(str(tmp_path / "nonexistent.env")) == {}
-
-    def test_basic_parsing(self, tmp_path: Path) -> None:
+    def test_quoted_exported_key_counts(self, tmp_path: Path) -> None:
+        dpack: Path = tmp_path / "dpack"
+        (dpack / "opencode").mkdir(parents=True)
         env_file: Path = tmp_path / ".env"
-        env_file.write_text("ANTHROPIC_API_KEY=sk-ant-123\nOPENAI_API_KEY=sk-456\n")
-        result: dict[str, str] = parse_env_file(str(env_file))
-        assert result == {
-            "ANTHROPIC_API_KEY": "sk-ant-123",
-            "OPENAI_API_KEY": "sk-456",
-        }
+        env_file.write_text("# keys\nexport ANTHROPIC_API_KEY='sk-123'\n")
+        errors, _ = preflight_check("anthropic/claude-opus-4-0", str(dpack), str(env_file))
+        assert errors == []
 
-    def test_skips_comments_and_blanks(self, tmp_path: Path) -> None:
+    def test_malformed_line_rejected_with_fix(self, tmp_path: Path) -> None:
+        dpack: Path = tmp_path / "dpack"
+        (dpack / "opencode").mkdir(parents=True)
         env_file: Path = tmp_path / ".env"
-        env_file.write_text("# comment\n\nKEY=value\n  \n# another\n")
-        result: dict[str, str] = parse_env_file(str(env_file))
-        assert result == {"KEY": "value"}
-
-    def test_strips_quotes(self, tmp_path: Path) -> None:
-        env_file: Path = tmp_path / ".env"
-        env_file.write_text("A='quoted'\nB=\"double\"\nC=plain\n")
-        result: dict[str, str] = parse_env_file(str(env_file))
-        assert result == {"A": "quoted", "B": "double", "C": "plain"}
-
-    def test_empty_value(self, tmp_path: Path) -> None:
-        env_file: Path = tmp_path / ".env"
-        env_file.write_text("KEY=\n")
-        result: dict[str, str] = parse_env_file(str(env_file))
-        assert result == {"KEY": ""}
+        env_file.write_text("not a pair\n")
+        with pytest.raises(ValueError, match="Fix:"):
+            preflight_check("anthropic/claude-opus-4-0", str(dpack), str(env_file))
 
 
 class TestGetAvailableProviders:
@@ -357,6 +341,7 @@ class TestProcessOpencodeDir:
         content: str = (agents_dir / "orchestrator.md").read_text()
         assert "google/" not in content
         assert "anthropic/claude-opus-4-0" in content
+        assert result == ["agents/orchestrator.md: google/gemini-2.5-pro -> anthropic/claude-opus-4-0"]
 
     def test_skips_when_orchestrator_key_missing(self, tmp_path: Path) -> None:
         opencode_dir: Path = tmp_path / ".opencode"
@@ -401,3 +386,4 @@ class TestProcessOpencodeDir:
         assert "google/" not in md_content
         assert yaml_content.count("anthropic/claude-opus-4-0") == 2
         assert md_content.count("anthropic/claude-opus-4-0") == 1
+        assert len(result) == 3

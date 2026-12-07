@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from dlab import names
+
 
 REQUIRED_DIRS: list[str] = ["docker", "opencode"]
 REQUIRED_FILES: list[str] = ["config.yaml"]
@@ -54,43 +56,6 @@ def list_config_issues(config_dir: str) -> list[str]:
     return issues
 
 
-def validate_config_structure(config_dir: str) -> None:
-    """
-    Validate that a decision-pack config directory has the required structure.
-
-    Parameters
-    ----------
-    config_dir : str
-        Path to the decision-pack config directory.
-
-    Raises
-    ------
-    ValueError
-        If the directory structure is invalid.
-    """
-    config_path: Path = Path(config_dir)
-
-    if not config_path.exists():
-        raise ValueError(f"Config directory does not exist: {config_dir}")
-
-    if not config_path.is_dir():
-        raise ValueError(f"Config path is not a directory: {config_dir}")
-
-    for required_dir in REQUIRED_DIRS:
-        dir_path: Path = config_path / required_dir
-        if not dir_path.exists():
-            raise ValueError(f"Missing required directory: {required_dir}")
-        if not dir_path.is_dir():
-            raise ValueError(f"Expected directory but found file: {required_dir}")
-
-    for required_file in REQUIRED_FILES:
-        file_path: Path = config_path / required_file
-        if not file_path.exists():
-            raise ValueError(f"Missing required file: {required_file}")
-        if not file_path.is_file():
-            raise ValueError(f"Expected file but found directory: {required_file}")
-
-
 def load_config_yaml(config_dir: str) -> dict[str, Any]:
     """
     Load and validate config.yaml from a decision-pack config directory.
@@ -116,14 +81,14 @@ def load_config_yaml(config_dir: str) -> dict[str, Any]:
         with open(config_path, "r") as f:
             config: dict[str, Any] = yaml.safe_load(f)
     except yaml.YAMLError as e:
-        raise ValueError(f"Invalid YAML in config.yaml: {e}")
+        raise ValueError(f"Invalid YAML in config.yaml: {e}. Fix: correct the YAML syntax.") from e
 
     if not isinstance(config, dict):
-        raise ValueError("config.yaml must contain a YAML mapping")
+        raise ValueError("config.yaml must contain a YAML mapping. Fix: write it as key: value lines.")
 
     missing_keys: list[str] = [key for key in CONFIG_KEYS if key not in config]
     if missing_keys:
-        raise ValueError(f"config.yaml missing required keys: {missing_keys}")
+        raise ValueError(f"config.yaml missing required keys: {missing_keys}. Fix: add them to config.yaml.")
 
     return config
 
@@ -156,8 +121,15 @@ def load_dpack_config(config_dir: str) -> dict[str, Any]:
     config_path: Path = Path(config_dir).resolve()
     config_dir_str: str = str(config_path)
 
-    validate_config_structure(config_dir_str)
+    issues: list[str] = list_config_issues(config_dir_str)
+    if issues:
+        raise ValueError(f"Invalid decision-pack {config_dir}: {'; '.join(issues)}. "
+                         f"Fix: point --dpack at a directory with config.yaml, docker/ and opencode/.")
     config: dict[str, Any] = load_config_yaml(config_dir_str)
+    names.dpack_name(config["name"])
+    names.image_name(config["docker_image_name"])
+    # default_model is validated where it is used (dlab.run, dlab.local.opencode_argv):
+    # other tools load decision-packs that are still being edited.
 
     config["config_dir"] = config_dir_str
 
@@ -175,18 +147,46 @@ def load_dpack_config(config_dir: str) -> dict[str, Any]:
     if "opencode_version" not in config:
         config["opencode_version"] = "latest"
 
-    # Normalize hooks: string -> list, missing -> empty list
-    hooks: dict[str, Any] = config.get("hooks", {})
-    if not isinstance(hooks, dict):
-        hooks = {}
-    for key in ("pre-run", "post-run"):
-        value: Any = hooks.get(key, [])
-        if isinstance(value, str):
-            hooks[key] = [value]
-        elif isinstance(value, list):
-            hooks[key] = value
-        else:
-            hooks[key] = []
-    config["hooks"] = hooks
+    config["hooks"] = normalize_hooks(config.get("hooks"))
 
     return config
+
+
+def normalize_hooks(hooks: Any) -> dict[str, list[str]]:
+    """
+    Normalize and validate the ``hooks`` block of config.yaml.
+
+    Parameters
+    ----------
+    hooks : Any
+        The raw ``hooks`` value: absent, or a mapping with optional ``pre-run``
+        and ``post-run`` entries, each a script name or a list of names.
+
+    Returns
+    -------
+    dict[str, list[str]]
+        ``{"pre-run": [...], "post-run": [...]}`` with validated script names.
+
+    Raises
+    ------
+    ValueError
+        If the block has the wrong shape or a script name is not a plain file
+        name in the decision-pack root.
+    """
+    if hooks is None:
+        hooks = {}
+    if not isinstance(hooks, dict):
+        raise ValueError(f"hooks in config.yaml must be a mapping, got {type(hooks).__name__}. "
+                         f"Fix: write hooks as 'pre-run: script.sh' / 'post-run: [a.sh, b.sh]'.")
+    unknown: list[str] = sorted(str(k) for k in hooks if k not in ("pre-run", "post-run"))
+    if unknown:
+        raise ValueError(f"Unknown hook phase(s) in config.yaml: {unknown}. Fix: use pre-run or post-run.")
+    result: dict[str, list[str]] = {}
+    for key in ("pre-run", "post-run"):
+        value: Any = hooks.get(key) or []
+        scripts: Any = [value] if isinstance(value, str) else value
+        if not isinstance(scripts, list):
+            raise ValueError(f"hooks.{key} in config.yaml must be a script name or a list of names. "
+                             f"Fix: write it as '{key}: script.sh' or '{key}: [a.sh, b.sh]'.")
+        result[key] = [names.hook_script(script) for script in scripts]
+    return result

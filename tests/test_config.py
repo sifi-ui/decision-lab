@@ -10,60 +10,75 @@ import yaml
 
 from dlab.config import (
     load_config_yaml,
+    list_config_issues,
     load_dpack_config,
-    validate_config_structure,
 )
 
 
-class TestValidateConfigStructure:
-    """Tests for validate_config_structure function."""
+class TestConfigStructure:
+    """Tests for list_config_issues and the structure check in load_dpack_config."""
 
     def test_valid_structure(self, dpack_config_dir: Path) -> None:
-        """Valid config directory should pass validation."""
-        validate_config_structure(str(dpack_config_dir))
+        """Valid config directory has no issues."""
+        assert list_config_issues(str(dpack_config_dir)) == []
 
     def test_missing_directory(self, tmp_path: Path) -> None:
-        """Non-existent directory should raise ValueError."""
-        with pytest.raises(ValueError, match="does not exist"):
-            validate_config_structure(str(tmp_path / "nonexistent"))
+        """Non-existent directory is reported and refused with a Fix."""
+        assert "does not exist" in list_config_issues(str(tmp_path / "nonexistent"))[0]
+        with pytest.raises(ValueError, match="does not exist.*Fix:"):
+            load_dpack_config(str(tmp_path / "nonexistent"))
 
     def test_not_a_directory(self, tmp_path: Path) -> None:
-        """File instead of directory should raise ValueError."""
+        """File instead of directory is refused."""
         file_path: Path = tmp_path / "not_a_dir"
         file_path.write_text("content")
-
         with pytest.raises(ValueError, match="not a directory"):
-            validate_config_structure(str(file_path))
+            load_dpack_config(str(file_path))
 
     def test_missing_docker_dir(self, tmp_path: Path) -> None:
-        """Missing docker/ directory should raise ValueError."""
+        """Missing docker/ directory is refused."""
         dpack: Path = tmp_path / "dpack"
         dpack.mkdir()
         (dpack / "opencode").mkdir()
         (dpack / "config.yaml").write_text("name: test\n")
-
-        with pytest.raises(ValueError, match="Missing required directory: docker"):
-            validate_config_structure(str(dpack))
+        with pytest.raises(ValueError, match="Missing directory: docker/"):
+            load_dpack_config(str(dpack))
 
     def test_missing_opencode_dir(self, tmp_path: Path) -> None:
-        """Missing opencode/ directory should raise ValueError."""
+        """Missing opencode/ directory is refused."""
         dpack: Path = tmp_path / "dpack"
         dpack.mkdir()
         (dpack / "docker").mkdir()
         (dpack / "config.yaml").write_text("name: test\n")
-
-        with pytest.raises(ValueError, match="Missing required directory: opencode"):
-            validate_config_structure(str(dpack))
+        with pytest.raises(ValueError, match="Missing directory: opencode/"):
+            load_dpack_config(str(dpack))
 
     def test_missing_config_yaml(self, tmp_path: Path) -> None:
-        """Missing config.yaml should raise ValueError."""
+        """Missing config.yaml is refused."""
         dpack: Path = tmp_path / "dpack"
         dpack.mkdir()
         (dpack / "docker").mkdir()
         (dpack / "opencode").mkdir()
+        with pytest.raises(ValueError, match="Missing file: config.yaml"):
+            load_dpack_config(str(dpack))
 
-        with pytest.raises(ValueError, match="Missing required file: config.yaml"):
-            validate_config_structure(str(dpack))
+
+class TestConfigNames:
+    """Names from config.yaml are validated at load time."""
+
+    @pytest.mark.parametrize("field, value", [
+        ("name", "../escape"),
+        ("name", "a; rm -rf ~"),
+        ("docker_image_name", "Bad Image"),
+    ])
+    def test_hostile_names_rejected(self, dpack_config_dir: Path, field: str, value: str) -> None:
+        """Path traversal or shell text in a name is refused with a Fix."""
+        config_path: Path = dpack_config_dir / "config.yaml"
+        config: dict[str, Any] = yaml.safe_load(config_path.read_text())
+        config[field] = value
+        config_path.write_text(yaml.safe_dump(config))
+        with pytest.raises(ValueError, match="Fix:"):
+            load_dpack_config(str(dpack_config_dir))
 
 
 class TestLoadConfigYaml:
@@ -199,12 +214,18 @@ class TestHooksNormalization:
 
         assert config["hooks"]["pre-run"] == ["a.sh", "b.sh"]
 
-    def test_hooks_invalid_type_ignored(self, tmp_path: Path) -> None:
-        """Non-dict hooks value should default to empty."""
+    def test_hooks_invalid_type_rejected(self, tmp_path: Path) -> None:
+        """Non-dict hooks value is refused with a Fix."""
         dpack: Path = _make_dpack_dir(tmp_path, "hooks: not_a_dict\n")
-        config: dict[str, Any] = load_dpack_config(str(dpack))
+        with pytest.raises(ValueError, match="must be a mapping.*Fix:"):
+            load_dpack_config(str(dpack))
 
-        assert config["hooks"] == {"pre-run": [], "post-run": []}
+    @pytest.mark.parametrize("script", ["../x.sh", "a.sh; rm -rf ~", "$(id).sh", "sub/x.sh"])
+    def test_hostile_hook_names_rejected(self, tmp_path: Path, script: str) -> None:
+        """Hook names that escape the pack or carry shell text are refused."""
+        dpack: Path = _make_dpack_dir(tmp_path, yaml.safe_dump({"hooks": {"pre-run": [script]}}))
+        with pytest.raises(ValueError, match="Fix:"):
+            load_dpack_config(str(dpack))
 
     def test_hooks_mixed(self, tmp_path: Path) -> None:
         """Mixed string and list should both be normalized."""
