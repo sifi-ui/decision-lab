@@ -75,17 +75,27 @@ def run(tla: Path, cfg: Path, dot: Path | None = None) -> TLCResult:
 
 
 def parse_label(label: str) -> dict[str, str]:
-    """Parse a TLC node label (``/\\ x = 1\\n/\\ y = "a"``) into raw variable values."""
+    """Parse a TLC node label (``/\\ x = 1\\n/\\ y = "a"``) into raw variable values.
+
+    TLC wraps long values over several lines; a line that does not start a new conjunct
+    (``/\\ name = ...``) continues the previous variable's value.
+    """
     text: str = label.replace('\\"', '"').replace("\\\\", "\\")
-    parts: list[str] = [p.strip() for p in re.split(r"\\n|\n", text) if p.strip()]
     values: dict[str, str] = {}
-    for part in parts:
-        part = part.removeprefix("/\\").strip()
-        name, _, value = part.partition(" = ")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] == '"':
-            value = value[1:-1]
-        values[name.strip()] = value
+    last: str = ""
+    for raw in re.split(r"\\n|\n", text):
+        line: str = raw.strip()
+        if not line:
+            continue
+        m = re.match(r"^(?:/\\\s*)?(\w+) = (.*)$", line)
+        if m and (line.startswith("/\\") or not values):
+            last = m.group(1)
+            values[last] = m.group(2).strip()
+        elif last:
+            values[last] += " " + line
+    for k, v in values.items():
+        if len(v) >= 2 and v[0] == v[-1] == '"':
+            values[k] = v[1:-1]
     return values
 
 

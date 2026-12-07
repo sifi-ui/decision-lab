@@ -1,7 +1,7 @@
 id: adr1-no-shell
 language: python
 severity: error
-message: "Commands run as argument lists, never through a shell (ADR-0001: one canonical way to run a process). Fix: pass a list and drop shell=True; on Windows use os.startfile for opening files."
+message: "Commands run as argument lists, never through a shell (ADR-0001: one canonical way to run a process). Fix: pass a list and drop shell=True; to open a file use dlab.tui.widgets.artifacts_pane.open_in_default_app."
 rule:
   kind: keyword_argument
   all:

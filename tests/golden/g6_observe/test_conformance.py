@@ -30,23 +30,6 @@ def constants() -> dict[str, int]:
     return {k: int(v) for k, v in CONST_RE.findall(CFG.read_text()) if v.isdigit()}
 
 
-def rejoin(state: dict[str, str]) -> dict[str, str]:
-    """Undo ``tlc.parse_label`` splitting a value TLC wrapped over several lines.
-
-    A wrapped value's continuation lines come back as extra keys (``'<<2, "c">>,'``)
-    with empty values; glue them back onto the variable before them.
-    """
-    out: dict[str, str] = {}
-    last: str = ""
-    for key, value in state.items():
-        if re.fullmatch(r"\w+", key):
-            out[key] = value
-            last = key
-        else:
-            out[last] += " " + key + (f" = {value}" if value else "")
-    return out
-
-
 def concrete_byte(line_id: int, kind: str, index: int) -> bytes:
     """Concrete bytes for one model byte: content bytes build a JSON object, "nl" ends it."""
     if kind == "nl":
@@ -69,7 +52,7 @@ def test_transitions_match_spec() -> None:
 @pytest.mark.requires("java")
 def test_tail_replays_tlc_traces(graph: tuple[dict[str, dict[str, str]], list[tuple[str, str, str]]],
                                  tmp_path: Path) -> None:
-    states = {n: rejoin(v) for n, v in graph[0].items()}
+    states = graph[0]
     edges = graph[1]
     c: dict[str, int] = constants()
     assert c["LineLen"] == 2, "concrete_byte maps exactly two content bytes per line"
