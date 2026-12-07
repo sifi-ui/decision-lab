@@ -9,6 +9,8 @@
     python -m golden check                      registry integrity
     python -m golden lock [--specs] [--guards]  refresh locks (specs must pass TLC first)
     python -m golden ci [--base REF]            everything CI runs, in order
+    python -m golden prove [--base REF]         affected specs + tests only (no locks)
+    python -m golden selftest [NAME ...]        plant known regressions; prove CI catches each
 """
 import argparse
 import json
@@ -18,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from golden import guard, registry, tlc
+from golden import guard, registry, selftest, tlc
 
 ROOT: Path = registry.ROOT
 
@@ -179,6 +181,11 @@ def cmd_ci(a: argparse.Namespace) -> int:
     failures = check_registry() + guard.scan() + guard.check_guard_lock() + check_drift()
     if failures:
         return _report(failures)
+    return cmd_prove(a)
+
+
+def cmd_prove(a: argparse.Namespace) -> int:
+    """Behavioural proofs only (TLC on affected specs + affected tests), ignoring the locks."""
     aff = _affected(a.base)
     reg = registry.load()
     specs = sorted({s for pid in aff["paths"] for s in reg["paths"][pid].get("specs", [])})
@@ -186,6 +193,10 @@ def cmd_ci(a: argparse.Namespace) -> int:
         return _report(failures)
     a.all, a.path = aff["full"], None
     return cmd_test(a)
+
+
+def cmd_selftest(a: argparse.Namespace) -> int:
+    return selftest.run(a.names or None, Path(a.report) if a.report else None)
 
 
 def _report(failures: list[str]) -> int:
@@ -197,10 +208,11 @@ def _report(failures: list[str]) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="golden", description=__doc__)
+    ap = argparse.ArgumentParser(prog="golden", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
-    for name in ("affected", "ci"):
+    for name in ("affected", "ci", "prove"):
         sub.add_parser(name).add_argument("--base")
     t = sub.add_parser("test")
     t.add_argument("--base")
@@ -212,9 +224,13 @@ def main() -> int:
     lk = sub.add_parser("lock")
     lk.add_argument("--specs", action="store_true")
     lk.add_argument("--guards", action="store_true")
+    st = sub.add_parser("selftest")
+    st.add_argument("names", nargs="*")
+    st.add_argument("--report")
     a = ap.parse_args()
     return {"list": cmd_list, "affected": cmd_affected, "test": cmd_test, "tlc": cmd_tlc, "drift": cmd_drift,
-            "guard": cmd_guard, "check": cmd_check, "lock": cmd_lock, "ci": cmd_ci}[a.cmd](a)
+            "guard": cmd_guard, "check": cmd_check, "lock": cmd_lock, "ci": cmd_ci,
+            "prove": cmd_prove, "selftest": cmd_selftest}[a.cmd](a)
 
 
 if __name__ == "__main__":

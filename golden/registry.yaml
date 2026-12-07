@@ -18,6 +18,8 @@ core:
   - dlab/__init__.py
   - dlab/cli.py
   - dlab/names.py
+  - dlab/envfile.py
+  - dlab/fs_atomic.py
   - dlab/data/__init__.py
 
 # Files whose edits must go through `python -m golden lock --guards` and CODEOWNERS review (ADR-0004).
@@ -97,7 +99,6 @@ paths:
       - dlab/docker.py
       - dlab/local.py
       - dlab/model_fallback.py
-      - dlab/envfile.py
       - dlab/hooks.py
       - dlab/data/models.json
     tests:
@@ -143,7 +144,6 @@ paths:
       - dlab/create_dpack.py
       - dlab/create_dpack_wizard.py
       - dlab/create_parallel_agent_wizard.py
-      - dlab/fs_atomic.py
     tests:
       e2e: tests/golden/g4_create/test_e2e.py
       conformance: tests/golden/g4_create/test_conformance.py
