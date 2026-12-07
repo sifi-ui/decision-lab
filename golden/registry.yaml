@@ -1,0 +1,189 @@
+# The golden path registry: the single list of user journeys that must never break.
+#
+# Each path names its owner files, the formal spec(s) that model it, and its tests.
+# `python -m golden check` enforces that this file is complete; `python -m golden affected`
+# maps a diff onto these paths so CI runs only what a change can break.
+# Laws: docs/adr/. Commands: AGENTS.md.
+
+# Any change here re-runs every path (the proof machinery itself, and code every path shares).
+core:
+  - golden/**
+  - pyproject.toml
+  - sgconfig.yml
+  - lint/**
+  - .github/**
+  - tests/conftest.py
+  - tests/golden/conftest.py
+  - tests/golden/fakes/**
+  - dlab/__init__.py
+  - dlab/cli.py
+  - dlab/names.py
+  - dlab/data/__init__.py
+
+# Files whose edits must go through `python -m golden lock --guards` and CODEOWNERS review (ADR-0004).
+guard_files:
+  - golden/**
+  - sgconfig.yml
+  - lint/**
+  - .github/workflows/**
+  - .github/CODEOWNERS
+  - tests/conftest.py
+  - tests/golden/conftest.py
+  - pyproject.toml
+  - AGENTS.md
+  - docs/adr/**
+
+# Example decision-packs: not user journeys of dlab itself, so not run by CI or scanned by the guard.
+# Adding to this list is a guard-file edit and needs CODEOWNERS review.
+not_golden:
+  - decision-packs/mmm/**
+  - decision-packs/poem/**
+  - decision-packs/modal-example/**
+
+specs:
+  session:
+    module: golden/specs/session/Session.tla
+    config: golden/specs/session/Session.cfg
+    broken:
+      - config: golden/specs/session/Session_broken.cfg
+        must_violate: ResumeNeverDestroysState
+    models: [dlab/session.py, dlab/run.py]
+  parallel:
+    module: golden/specs/parallel/Parallel.tla
+    config: golden/specs/parallel/Parallel.cfg
+    broken:
+      - config: golden/specs/parallel/Parallel_broken.cfg
+        must_violate: EveryInstanceSettles
+    models: [dlab/js/parallel-agents.ts, dlab/parallel_config.py, dlab/data/parallel_agent.schema.json]
+  create:
+    module: golden/specs/create/CreateDpack.tla
+    config: golden/specs/create/CreateDpack.cfg
+    broken:
+      - config: golden/specs/create/CreateDpack_broken.cfg
+        must_violate: NeverPartialOrForeignDelete
+    models: [dlab/create_dpack.py, dlab/fs_atomic.py]
+  install:
+    module: golden/specs/install/Install.tla
+    config: golden/specs/install/Install.cfg
+    broken:
+      - config: golden/specs/install/Install_broken.cfg
+        must_violate: NeverClobberForeignCommand
+    models: [dlab/install.py]
+  logs:
+    module: golden/specs/logs/LogTail.tla
+    config: golden/specs/logs/LogTail.cfg
+    broken:
+      - config: golden/specs/logs/LogTail_broken.cfg
+        must_violate: ExactlyOnce
+    models: [dlab/logs.py]
+  benchmark:
+    module: golden/specs/benchmark/Benchmark.tla
+    config: golden/specs/benchmark/Benchmark.cfg
+    broken:
+      - config: golden/specs/benchmark/Benchmark_broken.cfg
+        must_violate: ScoreBounded
+    models: [decision-packs/futurepath/docker/futurepath_lib/lab.py]
+
+paths:
+  G1:
+    title: Run a decision-pack session
+    entry: dlab/run.py::cmd_run
+    state: work dir created -> hooks -> opencode -> outputs; state file records each phase
+    specs: [session]
+    owners:
+      - dlab/run.py
+      - dlab/session.py
+      - dlab/config.py
+      - dlab/docker.py
+      - dlab/local.py
+      - dlab/model_fallback.py
+      - dlab/envfile.py
+      - dlab/hooks.py
+      - dlab/data/models.json
+    tests:
+      e2e: tests/golden/g1_run/test_e2e.py
+      conformance: tests/golden/g1_run/test_conformance.py
+      fuzz: tests/golden/g1_run/test_fuzz.py
+      unit: [tests/test_cli.py, tests/test_config.py, tests/test_session.py, tests/test_docker.py,
+             tests/test_model_fallback.py, tests/test_integration.py]
+  G2:
+    title: Resume an interrupted session
+    entry: dlab/run.py::cmd_run (--continue-dir)
+    state: existing work dir validated -> state read -> opencode continues -> state advances
+    specs: [session]
+    owners:
+      - dlab/run.py
+      - dlab/session.py
+    tests:
+      e2e: tests/golden/g2_resume/test_e2e.py
+      conformance: tests/golden/g2_resume/test_conformance.py
+      fuzz: tests/golden/g2_resume/test_fuzz.py
+  G3:
+    title: Fan out parallel agents and consolidate
+    entry: dlab/js/parallel-agents.ts
+    state: instances spawned -> each settles (ok/failed/timeout, retried per policy) -> consolidator
+    specs: [parallel]
+    owners:
+      - dlab/js/**
+      - dlab/parallel_tool.py
+      - dlab/parallel_config.py
+      - dlab/data/parallel_agent.schema.json
+    tests:
+      e2e: tests/golden/g3_parallel/test_e2e.py
+      conformance: tests/golden/g3_parallel/test_conformance.py
+      fuzz: tests/golden/g3_parallel/test_fuzz.py
+      unit: [tests/test_parallel_tool.py]
+  G4:
+    title: Create a decision-pack (programmatic and wizards)
+    entry: dlab/create_dpack.py::generate_dpack
+    state: inputs validated -> rendered into a temp dir -> atomically swapped into place
+    specs: [create]
+    owners:
+      - dlab/create_cli.py
+      - dlab/create_dpack.py
+      - dlab/create_dpack_wizard.py
+      - dlab/create_parallel_agent_wizard.py
+      - dlab/fs_atomic.py
+    tests:
+      e2e: tests/golden/g4_create/test_e2e.py
+      conformance: tests/golden/g4_create/test_conformance.py
+      fuzz: tests/golden/g4_create/test_fuzz.py
+      unit: [tests/test_create_dpack.py, tests/test_create_dpack_wizard.py,
+             tests/test_create_parallel_agent_wizard.py, tests/test_generate_dpack_integration.py]
+  G5:
+    title: Install a decision-pack as a command
+    entry: dlab/install.py::cmd_install
+    state: config validated -> wrapper rendered -> written atomically, never over a foreign file
+    specs: [install]
+    owners:
+      - dlab/install.py
+    tests:
+      e2e: tests/golden/g5_install/test_e2e.py
+      conformance: tests/golden/g5_install/test_conformance.py
+      fuzz: tests/golden/g5_install/test_fuzz.py
+  G6:
+    title: Observe a session (TUI and timeline)
+    entry: dlab/observe_cli.py::cmd_connect
+    state: log files tailed -> each complete line parsed exactly once -> events rendered
+    specs: [logs]
+    owners:
+      - dlab/observe_cli.py
+      - dlab/logs.py
+      - dlab/timeline.py
+      - dlab/tui/**
+    tests:
+      e2e: tests/golden/g6_observe/test_e2e.py
+      conformance: tests/golden/g6_observe/test_conformance.py
+      fuzz: tests/golden/g6_observe/test_fuzz.py
+  G7:
+    title: Benchmark and hill-climb a FuturePath framework
+    entry: decision-packs/futurepath/docker/futurepath_lib/lab.py
+    state: framework validated -> scored on a split -> mutation kept only if dev improves and holdout holds
+    specs: [benchmark]
+    owners:
+      - decision-packs/futurepath/**
+    tests:
+      e2e: decision-packs/futurepath/tests/golden/test_e2e.py
+      conformance: decision-packs/futurepath/tests/golden/test_conformance.py
+      fuzz: decision-packs/futurepath/tests/golden/test_fuzz.py
+      unit: [decision-packs/futurepath/tests/test_lab.py]

@@ -32,6 +32,9 @@ dependencies = [
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
+    "hypothesis==6.170.32",
+    "ruff==0.16.9",
+    "ast-grep-cli==0.51.3",
 ]
 
 [project.scripts]
@@ -44,3 +47,16 @@ include = ["dlab*"]
 [tool.setuptools.package-data]
 "dlab.data" = ["*.json"]
 "dlab.js" = ["*.ts"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "-p golden.pytest_plugin"
+testpaths = ["tests", "decision-packs/futurepath/tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["venv", "decision-packs/mmm", "decision-packs/modal-example", "decision-packs/poem"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "S102", "S103", "S108", "S301", "S307", "S506", "S602", "S604", "S605", "S606", "S701", "PGH004", "RUF100"]

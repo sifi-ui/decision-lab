@@ -244,7 +244,7 @@ def _run_docker_build(
         text=True,
     )
     stderr_lines: list[str] = []
-    for line in proc.stdout:  # type: ignore[union-attr]
+    for line in proc.stdout:
         line = line.rstrip("\n")
         if on_output:
             on_output(line)

@@ -1,0 +1,6 @@
+# ast-grep: each rule enforces one ADR law and its message names the fix. Run: ast-grep scan --error
+ruleDirs:
+  - lint/rules
+# Every rule has valid and invalid samples; `ast-grep test` proves each rule still fires (a blind rule fails CI).
+testConfigs:
+  - testDir: lint/rule-tests

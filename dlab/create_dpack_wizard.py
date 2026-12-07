@@ -4,7 +4,6 @@ Textual TUI wizard for creating a new decision-pack directory.
 Multi-screen wizard that collects configuration and calls generate_dpack().
 """
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -36,14 +35,11 @@ class FormScroll(VerticalScroll, can_focus=False):
 
     def action_scroll_right(self) -> None:
         raise SkipAction()
-from textual.style import Style
 from textual.widgets import (
     Button,
     Checkbox,
     Input,
     Label,
-    ListItem,
-    ListView,
     OptionList,
     Static,
 )
@@ -1245,46 +1241,46 @@ class SummaryScreen(Screen):
             f"[green bold]decision-pack created: {dpack_path}[/green bold]",
             "",
             "[b]What was created:[/b]",
-            f"  config.yaml            decision-pack configuration (name, model, docker image)",
+            "  config.yaml            decision-pack configuration (name, model, docker image)",
             f"  docker/Dockerfile      Container setup ({pkg_mgr})",
             f"  docker/{env_file:<20s} Package dependencies",
             f"  opencode/opencode.json Points to your main agent: {agent_name}",
             f"  opencode/agents/{agent_name}.md",
-            f"                         Your main agent's system prompt",
+            "                         Your main agent's system prompt",
         ]
 
         python_lib_name: str = state.get("python_lib_name", "")
         if python_lib_name:
             lines.append(f"  docker/{python_lib_name}/")
-            lines.append(f"                         Python library package")
+            lines.append("                         Python library package")
         if state.get("modal_integration"):
-            lines.append(f"  docker/modal_app/      Modal serverless compute")
+            lines.append("  docker/modal_app/      Modal serverless compute")
 
         has_subagents: bool = skeletons.get("subagents", False) or skeletons.get("parallel_agents", False)
         if has_subagents:
-            lines.append(f"  opencode/agents/example-worker.md")
-            lines.append(f"                         Example subagent (rename & customize)")
+            lines.append("  opencode/agents/example-worker.md")
+            lines.append("                         Example subagent (rename & customize)")
         if skeletons.get("parallel_agents"):
-            lines.append(f"  opencode/parallel_agents/example-worker.yaml")
-            lines.append(f"                         Parallel agent config")
+            lines.append("  opencode/parallel_agents/example-worker.yaml")
+            lines.append("                         Parallel agent config")
         if skeletons.get("tools"):
-            lines.append(f"  opencode/tools/example-tool.ts")
-            lines.append(f"                         Example custom tool")
+            lines.append("  opencode/tools/example-tool.ts")
+            lines.append("                         Example custom tool")
         if skeletons.get("skills"):
-            lines.append(f"  opencode/skills/example-skill/SKILL.md")
-            lines.append(f"                         Example skill")
+            lines.append("  opencode/skills/example-skill/SKILL.md")
+            lines.append("                         Example skill")
         for skill in selected_skills:
             sname: str = skill.get("skill_name", "?")
             lines.append(f"  opencode/skills/{sname}/")
-            lines.append(f"                         Downloaded from Decision Hub")
+            lines.append("                         Downloaded from Decision Hub")
 
         lines.extend([
             "",
             "[b]Next steps:[/b]",
             f"  1. Edit opencode/agents/{agent_name}.md to write your agent's system prompt",
-            f"  2. Add your data files to a directory and run:",
+            "  2. Add your data files to a directory and run:",
             f"     dlab --dpack {dpack_path} --data ./your-data --prompt \"Your task\"",
-            f"  3. Install as a shortcut:",
+            "  3. Install as a shortcut:",
             f"     dlab install {dpack_path}",
         ])
 

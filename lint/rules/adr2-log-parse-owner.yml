@@ -1,0 +1,7 @@
+id: adr2-log-parse-owner
+language: python
+severity: error
+message: "opencode log parsing belongs to dlab/logs.py (ADR-0002). Fix: read events with dlab.logs (LogTail / iter_events) instead of json.loads on log lines."
+rule:
+  pattern: json.loads($$$)
+files: ["dlab/tui/**/*.py", "dlab/timeline.py", "dlab/observe_cli.py"]

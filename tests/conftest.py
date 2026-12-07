@@ -2,9 +2,8 @@
 Pytest fixtures for dlab tests.
 """
 
-import shutil
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 
 import pytest
 import yaml

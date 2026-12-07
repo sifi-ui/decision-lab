@@ -8,7 +8,6 @@ real-time updates and expand/collapse functionality.
 from textual.widgets import Static
 from textual.containers import VerticalScroll, Horizontal
 from textual.reactive import reactive
-from textual import events
 from rich.text import Text
 from rich.markdown import Markdown
 from rich.console import Group

@@ -1,0 +1,6 @@
+id: adr2-delete-owner
+valid:
+  - "fs_atomic.remove_owned(path, root)"
+invalid:
+  - "shutil.rmtree(work_dir)"
+  - "shutil.rmtree(path, ignore_errors=True)"

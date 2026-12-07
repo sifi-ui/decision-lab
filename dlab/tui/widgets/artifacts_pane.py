@@ -13,12 +13,10 @@ from pathlib import Path
 
 from textual.widgets import ListView, ListItem, Static, DataTable
 from textual.containers import VerticalScroll
-from textual.reactive import reactive
 from textual.message import Message
 from rich.text import Text
 from rich.markdown import Markdown
 from rich.syntax import Syntax
-from rich.console import Group
 
 
 # File extensions to include as artifacts

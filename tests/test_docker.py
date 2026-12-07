@@ -5,7 +5,6 @@ These tests require Docker to be running.
 """
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -60,6 +59,7 @@ def running_container(built_image: str, tmp_path: Path) -> str:
     stop_container(TEST_CONTAINER_NAME)
 
 
+@pytest.mark.requires("docker")
 class TestImageExists:
     """Tests for image_exists function."""
 
@@ -74,6 +74,7 @@ class TestImageExists:
         assert result is True
 
 
+@pytest.mark.requires("docker")
 class TestBuildImage:
     """Tests for build_image function."""
 
@@ -104,6 +105,7 @@ class TestBuildImage:
             build_image(str(tmp_path), "test-image")
 
 
+@pytest.mark.requires("docker")
 class TestContainerExists:
     """Tests for container_exists function."""
 
@@ -118,6 +120,7 @@ class TestContainerExists:
         assert result is True
 
 
+@pytest.mark.requires("docker")
 class TestStartContainer:
     """Tests for start_container function."""
 
@@ -144,6 +147,7 @@ class TestStartContainer:
             start_container(built_image, str(work_dir), running_container)
 
 
+@pytest.mark.requires("docker")
 class TestExecCommand:
     """Tests for exec_command function."""
 
@@ -165,6 +169,7 @@ class TestExecCommand:
         assert exit_code == 1
 
 
+@pytest.mark.requires("docker")
 class TestStopContainer:
     """Tests for stop_container function."""
 
@@ -187,6 +192,7 @@ class TestStopContainer:
         stop_container("this-container-does-not-exist")
 
 
+@pytest.mark.requires("docker")
 class TestStartContainerWithEnvFile:
     """Tests for start_container with env_file parameter."""
 

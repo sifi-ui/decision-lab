@@ -1,0 +1,5 @@
+id: adr2-env-parse-owner
+valid:
+  - "env = dlab.envfile.load(path)"
+invalid:
+  - "key, _, value = line.partition(\"=\")"

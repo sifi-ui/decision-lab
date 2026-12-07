@@ -1,0 +1,9 @@
+id: adr2-yaml-writer-owner
+language: python
+severity: error
+message: "Parallel agent YAML is rendered only by dlab.parallel_config.render_yaml (ADR-0002); f-string YAML lets user text inject keys. Fix: build a dict and call render_yaml()."
+rule:
+  kind: string
+  regex: "^[fF][rR]?(\"\"\"[\\s\\S]*\\b|'''[\\s\\S]*\\b|[\"']\\s*)(name|description|default_model|summarizer_prompt|instance_models|failure_behavior|subagent_suffix_prompt|summarizer_model|timeout_minutes|max_retries)\\s*:\\s*[\"']?\\{"
+files: ["dlab/**/*.py"]
+ignores: ["dlab/parallel_config.py"]

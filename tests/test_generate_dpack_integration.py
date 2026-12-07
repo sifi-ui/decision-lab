@@ -180,6 +180,7 @@ def _test_deploy_hook(dpack_info: tuple[str, str, Path]) -> None:
 # Test classes (one per package manager)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.requires("docker")
 class TestConda:
     """Integration tests for conda package manager."""
 
@@ -193,6 +194,7 @@ class TestConda:
         _test_deploy_hook(conda_dpack)
 
 
+@pytest.mark.requires("docker")
 class TestPip:
     """Integration tests for pip package manager."""
 
@@ -206,6 +208,7 @@ class TestPip:
         _test_deploy_hook(pip_dpack)
 
 
+@pytest.mark.requires("docker")
 class TestUv:
     """Integration tests for uv package manager."""
 
@@ -219,6 +222,7 @@ class TestUv:
         _test_deploy_hook(uv_dpack)
 
 
+@pytest.mark.requires("docker")
 class TestPixi:
     """Integration tests for pixi package manager."""
 

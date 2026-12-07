@@ -1,0 +1,8 @@
+id: adr2-env-parse-owner
+language: python
+severity: error
+message: ".env parsing belongs to dlab/envfile.py (ADR-0002). Fix: call dlab.envfile.parse()/load() instead of splitting lines yourself."
+rule:
+  pattern: $LINE.partition("=")
+files: ["dlab/**/*.py"]
+ignores: ["dlab/envfile.py"]

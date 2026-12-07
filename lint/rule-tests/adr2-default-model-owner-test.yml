@@ -1,0 +1,5 @@
+id: adr2-default-model-owner
+valid:
+  - "model = DEFAULT_MODEL"
+invalid:
+  - "model = \"opencode/big-pickle\""

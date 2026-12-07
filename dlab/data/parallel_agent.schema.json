@@ -1,0 +1,17 @@
+{
+  "$comment": "The one source of truth for parallel agent YAML (opencode/parallel_agents/<name>.yaml). Read by dlab/parallel_config.py (Python) and embedded into the parallel-agents tool (TypeScript) by dlab/parallel_tool.py. Change fields and defaults only here.",
+  "fields": {
+    "name": {"type": "agent_name", "required": true},
+    "description": {"type": "string", "required": true, "max_length": 500},
+    "default_model": {"type": "model_id", "required": true},
+    "instance_models": {"type": "model_id_list", "required": false, "max_items": 32},
+    "timeout_minutes": {"type": "int", "required": false, "default": 60, "min": 1, "max": 1440},
+    "failure_behavior": {"type": "enum", "required": false, "default": "continue", "values": ["continue", "fail_fast", "retry"]},
+    "max_retries": {"type": "int", "required": false, "default": 2, "min": 0, "max": 5},
+    "max_instances": {"type": "int", "required": false, "default": 5, "min": 1, "max": 32},
+    "consolidate_min_succeeded": {"type": "int", "required": false, "default": 3, "min": 1, "max": 32},
+    "subagent_suffix_prompt": {"type": "string", "required": false, "default": "", "max_length": 20000},
+    "summarizer_prompt": {"type": "string", "required": false, "default": "", "max_length": 20000, "placeholder": "{summary_paths}"},
+    "summarizer_model": {"type": "model_id", "required": false}
+  }
+}

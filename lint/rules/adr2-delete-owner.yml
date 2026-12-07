@@ -1,0 +1,8 @@
+id: adr2-delete-owner
+language: python
+severity: error
+message: "Recursive deletes belong to dlab/fs_atomic.py, which refuses to delete outside the target it created (ADR-0002). Fix: use dlab.fs_atomic.replace_dir()/remove_owned()."
+rule:
+  pattern: shutil.rmtree($$$)
+files: ["dlab/**/*.py"]
+ignores: ["dlab/fs_atomic.py"]

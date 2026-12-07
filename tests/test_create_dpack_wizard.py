@@ -11,9 +11,7 @@ from dlab.create_dpack_wizard import (
     CreateDpackApp,
     DpackCheckbox,
     ModelScreen,
-    PermissionsScreen,
     SkeletonsScreen,
-    SkillSearchScreen,
     SummaryScreen,
 )
 

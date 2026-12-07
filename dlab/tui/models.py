@@ -143,7 +143,7 @@ class LogEvent:
             description = f"{tool} ({status})"
             # Show input parameters
             if input_data:
-                description += f"\n--- input ---\n"
+                description += "\n--- input ---\n"
                 for k, v in input_data.items():
                     description += f"  {k}: {v}\n"
             # Show error if present
@@ -272,7 +272,7 @@ class LogEvent:
                 description = f"{tool} ({status})"
                 # Show input parameters
                 if input_data:
-                    description += f"\n--- input ---\n"
+                    description += "\n--- input ---\n"
                     for k, v in input_data.items():
                         description += f"  {k}: {v}\n"
                 # Show error if present

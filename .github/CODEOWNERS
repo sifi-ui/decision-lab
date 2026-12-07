@@ -1,0 +1,10 @@
+# Guard files (ADR-0004): edits need the owner's review. Keep in sync with guard_files in golden/registry.yaml.
+/golden/                 @sifi-ui
+/lint/                   @sifi-ui
+/sgconfig.yml            @sifi-ui
+/.github/                @sifi-ui
+/pyproject.toml          @sifi-ui
+/tests/conftest.py       @sifi-ui
+/tests/golden/conftest.py @sifi-ui
+/AGENTS.md               @sifi-ui
+/docs/adr/               @sifi-ui

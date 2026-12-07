@@ -1,0 +1,5 @@
+id: adr2-log-parse-owner
+valid:
+  - "events = list(dlab.logs.iter_events(path))"
+invalid:
+  - "event = json.loads(line)"

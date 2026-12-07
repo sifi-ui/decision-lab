@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Deterministic stand-in for `opencode run` used by golden end-to-end tests.
+
+Invocation mirrors the real CLI: ``opencode run --format json [--log-level L] --model M PROMPT``.
+It prints opencode-shaped NDJSON events, writes ``summary.md`` in its working directory when
+the prompt mentions it, and appends one JSON record per call to ``$FAKE_OPENCODE_RECORD``.
+
+Behaviour is chosen by ``FAKE_OPENCODE_SCENARIO`` (default ``ok``):
+  ok        normal run, exit 0
+  fail      emits an error event, exit 1
+  hang      sleeps until killed
+  slow:N    sleeps N seconds, then behaves like ok
+  flaky:F   fails the first time the file F does not exist (creating it), then ok
+A per-prompt override is possible with a line ``FAKE_SCENARIO=<scenario>`` in the prompt.
+"""
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if not args or args[0] != "run":
+        print("fake opencode: only `run` is supported", file=sys.stderr)
+        return 2
+    model, prompt, i = "", "", 1
+    while i < len(args):
+        if args[i] == "--model":
+            model, i = args[i + 1], i + 2
+        elif args[i] in ("--format", "--log-level", "--agent", "--session"):
+            i += 2
+        elif args[i].startswith("--"):
+            i += 1
+        else:
+            prompt, i = args[i], i + 1
+    scenario = os.environ.get("FAKE_OPENCODE_SCENARIO", "ok")
+    if m := re.search(r"^FAKE_SCENARIO=(\S+)$", prompt, re.M):
+        scenario = m.group(1)
+    record = os.environ.get("FAKE_OPENCODE_RECORD")
+    if record:
+        with open(record, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"cwd": os.getcwd(), "model": model, "prompt": prompt,
+                                 "scenario": scenario, "argv": args}) + "\n")
+    sid = "ses_fake"
+    t = int(time.time() * 1000)
+
+    def emit(kind: str, **part: object) -> None:
+        nonlocal t
+        t += 1
+        print(json.dumps({"type": kind, "timestamp": t, "sessionID": sid,
+                          "part": {"id": f"prt_{t}", "sessionID": sid, "messageID": "msg_fake",
+                                   "type": kind.replace("_", "-"), **part}}), flush=True)
+
+    if scenario.startswith("slow:"):
+        time.sleep(float(scenario.split(":", 1)[1]))
+        scenario = "ok"
+    if scenario.startswith("flaky:"):
+        marker = Path(scenario.split(":", 1)[1])
+        if not marker.exists():
+            marker.write_text("failed once\n")
+            scenario = "fail"
+        else:
+            scenario = "ok"
+    print(f"DEBUG fake opencode model={model}", file=sys.stderr, flush=True)
+    emit("step_start")
+    if scenario == "hang":
+        while True:
+            time.sleep(1)
+    if scenario == "fail":
+        print(json.dumps({"type": "error", "timestamp": t + 1, "sessionID": sid,
+                          "error": {"name": "FakeError", "data": {"message": "scripted failure"}}}), flush=True)
+        return 1
+    emit("text", text=f"fake reply from {model}", time={"start": t, "end": t})
+    if "summary.md" in prompt:
+        Path("summary.md").write_text(f"# Summary\n\nfake instance using {model}\n", encoding="utf-8")
+        emit("tool_use", tool="write", callID="call_1",
+             state={"status": "completed", "input": {"filePath": "summary.md"}, "output": "",
+                    "title": "summary.md", "time": {"start": t, "end": t + 1}})
+    emit("step_finish", reason="stop", cost=0.0, tokens={"input": 1, "output": 1, "reasoning": 0,
+                                                         "cache": {"read": 0, "write": 0}})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

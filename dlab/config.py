@@ -11,6 +11,8 @@ import yaml
 REQUIRED_DIRS: list[str] = ["docker", "opencode"]
 REQUIRED_FILES: list[str] = ["config.yaml"]
 CONFIG_KEYS: list[str] = ["name", "description", "docker_image_name", "default_model"]
+# The one default model (ADR-0002); used when a decision-pack or wizard does not name one.
+DEFAULT_MODEL: str = "opencode/big-pickle"
 
 
 def list_config_issues(config_dir: str) -> list[str]:

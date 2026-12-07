@@ -1,0 +1,8 @@
+id: adr2-yaml-writer-owner
+valid:
+  - "text = render_yaml(cfg)"
+  - "print(f\"CLI name: {cli_name}\")"
+invalid:
+  - "lines.append(f\"name: {agent_name}\")"
+  - "lines.append(f'description: \"{description}\"')"
+  - "t = f\"\"\"\nname: x\nsummarizer_prompt: {p}\n\"\"\""

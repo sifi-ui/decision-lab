@@ -1,0 +1,9 @@
+id: adr2-default-model-owner
+language: python
+severity: error
+message: "The default model is defined once, as dlab.config.DEFAULT_MODEL (ADR-0002). Fix: import DEFAULT_MODEL instead of repeating the literal."
+rule:
+  kind: string
+  regex: "^[\"']opencode/big-pickle[\"']$"
+files: ["dlab/**/*.py"]
+ignores: ["dlab/config.py"]

@@ -2,13 +2,10 @@
 Tests for dlab.cli module.
 """
 
-import json
 import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
-from unittest.mock import patch
 
 import pytest
 
@@ -254,6 +251,7 @@ class TestCmdRun:
         result: int = cmd_run(args)
         assert result == 1
 
+    @pytest.mark.requires("docker")
     def test_successful_run(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -277,6 +275,7 @@ class TestCmdRun:
         assert "dlab timeline" in captured.out
         assert "Stopping container" in captured.out
 
+    @pytest.mark.requires("docker")
     def test_run_with_prompt_file(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -295,6 +294,7 @@ class TestCmdRun:
         # opencode runs but fails (no API key) — exit code 0
         assert result == 0
 
+    @pytest.mark.requires("docker")
     def test_run_uses_default_model(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -312,6 +312,7 @@ class TestCmdRun:
         captured = capsys.readouterr()
         assert "anthropic/claude-sonnet-4-0" in captured.out
 
+    @pytest.mark.requires("docker")
     def test_run_uses_override_model(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -327,6 +328,7 @@ class TestCmdRun:
         result: int = cmd_run(args)
         assert result == 0
 
+    @pytest.mark.requires("docker")
     def test_no_env_file_warning(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -388,6 +390,7 @@ class TestErrorMessages:
         assert "--no-sandboxing" in captured.err
         assert "Warning" in captured.err
 
+    @pytest.mark.requires("docker")
     def test_work_dir_exists_message(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

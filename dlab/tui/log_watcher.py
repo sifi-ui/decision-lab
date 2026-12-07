@@ -8,7 +8,7 @@ import json
 import threading
 from pathlib import Path
 from queue import Queue
-from typing import Any, Callable
+from typing import Any
 
 
 class LogWatcher:

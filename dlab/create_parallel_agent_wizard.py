@@ -11,7 +11,7 @@ from typing import Any
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -19,7 +19,6 @@ from textual.widgets import (
     Input,
     Label,
     OptionList,
-    Static,
     TextArea,
 )
 from textual.widgets.option_list import Option
@@ -239,7 +238,7 @@ class ParallelAgentScreen(Screen):
                 yield Button("Create", id="create-btn", variant="success")
 
     def on_mount(self) -> None:
-        app: CreateParallelAgentApp = self.app  # type: ignore[assignment]
+        app: CreateParallelAgentApp = self.app
         self._default_model = app.dpack_config.get("default_model", "")
         self._programmatic_fill = True
         self.query_one("#summarizer-model-input", Input).value = self._default_model
@@ -464,7 +463,7 @@ class ParallelAgentScreen(Screen):
         yaml_content: str = "\n".join(yaml_lines)
 
         # Write files
-        app: CreateParallelAgentApp = self.app  # type: ignore[assignment]
+        app: CreateParallelAgentApp = self.app
         config_dir: Path = Path(app.dpack_config["config_dir"])
         pa_dir: Path = config_dir / "opencode" / "parallel_agents"
         pa_dir.mkdir(parents=True, exist_ok=True)

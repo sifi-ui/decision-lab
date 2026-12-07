@@ -1,0 +1,54 @@
+# Golden paths gate (ADR-0003, ADR-0004). Required status check: "golden".
+# A change that touches no golden path runs only the fast structural checks; a change to a path
+# runs that path's specs and tests; a change to core runs everything.
+name: golden
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: golden-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOLDEN_STRICT: "1"
+      GOLDEN_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD~1' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/golden
+          key: golden-tla2tools-1.8.0
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Lint (ast-grep laws)
+        run: |
+          ast-grep test --skip-snapshot-tests
+          ast-grep scan --error
+      - name: Golden paths (registry, guard, drift, TLC, affected tests)
+        run: python -m golden ci

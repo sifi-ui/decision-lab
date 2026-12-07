@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-DOCKER = Path(__file__).resolve().parent.parent / "docker"
-sys.path.insert(0, str(DOCKER))
-from futurepath_lib import lab  # noqa: E402
+from futurepath_lib import lab
+
+DOCKER = Path(lab.__file__).resolve().parent.parent
 
 LINKS = ["a", "b"]
 PILLARS = [{"id": "P1"}, {"id": "P2"}]

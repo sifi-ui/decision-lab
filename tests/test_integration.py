@@ -40,15 +40,6 @@ INTEGRATION_IMAGE_NAME: str = "dlab-integration-test"
 E2E_IMAGE_NAME: str = "dlab-e2e-test"
 
 
-def _has_api_key() -> bool:
-    """Check if .env file exists and contains ANTHROPIC_API_KEY."""
-    env_path: Path = Path(ENV_FILE)
-    if not env_path.exists():
-        return False
-    content: str = env_path.read_text()
-    return "ANTHROPIC_API_KEY=" in content
-
-
 def _remove_image(name: str) -> None:
     """Remove a Docker image, ignoring errors if it doesn't exist."""
     subprocess.run(["docker", "rmi", "-f", name], capture_output=True)
@@ -105,6 +96,7 @@ def e2e_image(e2e_dpack_dir: Path) -> Generator[str, None, None]:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.requires("docker")
 class TestPipelineIntegration:
     """
     Test the Docker pipeline with the real poem decision-pack.
@@ -282,7 +274,7 @@ class TestPipelineIntegration:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not _has_api_key(), reason="No ANTHROPIC_API_KEY in .env")
+@pytest.mark.requires("docker", "secret:ANTHROPIC_API_KEY")
 class TestEndToEnd:
     """
     End-to-end test running cmd_run() with the poem decision-pack.
