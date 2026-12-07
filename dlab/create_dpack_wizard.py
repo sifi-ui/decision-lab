@@ -14,6 +14,34 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import Screen
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Input,
+    Label,
+    OptionList,
+    Static,
+)
+from textual.markup import escape
+from textual.widgets.option_list import Option
+
+from dlab.config import DEFAULT_MODEL
+from dlab.create_dpack import (
+    CONFIGURABLE_PERMISSIONS,
+    ENV_FILES,
+    HIGH_IMPACT_PERMISSION_COUNT,
+    KNOWN_BASE_IMAGES,
+    MODEL_FETCH_ERRORS,
+    PACKAGE_MANAGER_BASE_IMAGES,
+    ask_skills,
+    classify_target,
+    default_python_lib_name,
+    filter_models,
+    generate_dpack,
+    get_model_list,
+    refresh_model_list,
+    validate_dpack_name,
+)
 
 
 class FormScroll(VerticalScroll, can_focus=False):
@@ -35,31 +63,10 @@ class FormScroll(VerticalScroll, can_focus=False):
 
     def action_scroll_right(self) -> None:
         raise SkipAction()
-from textual.widgets import (
-    Button,
-    Checkbox,
-    Input,
-    Label,
-    OptionList,
-    Static,
-)
-from textual.widgets.option_list import Option
+
 
 class BackButton(Button, can_focus=False):
     """Back button that is clickable but skipped in focus/Tab navigation."""
-
-
-from dlab.create_dpack import (
-    CONFIGURABLE_PERMISSIONS,
-    HIGH_IMPACT_PERMISSION_COUNT,
-    KNOWN_BASE_IMAGES,
-    PACKAGE_MANAGER_BASE_IMAGES,
-    ask_skills,
-    filter_models,
-    generate_dpack,
-    get_model_list,
-    validate_dpack_name,
-)
 
 
 # ---------------------------------------------------------------------------
@@ -191,12 +198,16 @@ class BasicsScreen(Screen):
         error: str | None = validate_dpack_name(name)
         error_label: Label = self.query_one("#name-error", Label)
         if error:
-            error_label.update(f"[red]{error}[/red]")
+            error_label.update(f"[red]{escape(error)}[/red]")
             return
 
-        # Check for existing decision-pack
-        dpack_dir: Path = Path(self.app.output_dir) / name
-        if dpack_dir.exists() and not self.app.wizard_state.get("overwrite_existing"):
+        # Check for an existing decision-pack (only dlab-created packs may be overwritten)
+        kind: str = classify_target(Path(self.app.output_dir) / name)
+        if kind == "foreign":
+            error_label.update("[red]A directory with this name exists and was not created by dlab. "
+                               "Choose another name.[/red]")
+            return
+        if kind == "owned" and not self.app.wizard_state.get("overwrite_existing"):
             error_label.update("[red]decision-pack already exists.[/red]")
             self.query_one("#overwrite-btn", Button).display = True
             return
@@ -514,7 +525,7 @@ class FeaturesScreen(Screen):
 
         python_lib: bool = self.query_one("#python-lib-cb", Checkbox).value
         state["python_lib"] = python_lib
-        state["python_lib_name"] = name.replace("-", "_") + "_lib" if python_lib else ""
+        state["python_lib_name"] = default_python_lib_name(name) if python_lib else ""
 
         state["modal_integration"] = self.query_one("#modal-cb", Checkbox).value
         state["requires_data"] = self.query_one("#requires-data-cb", Checkbox).value
@@ -574,7 +585,7 @@ class ModelScreen(Screen):
             yield Label("[b]Step 4 of 8[/b] — Default Model", classes="field-label")
             yield Label("Tab / Shift+Tab to navigate  |  Ctrl+Q to quit", classes="field-hint")
             yield Label("Type to filter, or enter a custom model name", classes="field-hint")
-            yield Input(id="model-input", placeholder="opencode/big-pickle")
+            yield Input(id="model-input", placeholder=DEFAULT_MODEL)
             with Vertical(classes="selection-group"):
                 yield OptionList(
                     *[Option(m, id=m) for m in self._models],
@@ -596,17 +607,13 @@ class ModelScreen(Screen):
     @work(thread=True)
     def _refresh_models(self) -> None:
         """Fetch models from API in background and refresh the list."""
-        from dlab.create_dpack import fetch_models_from_api, save_model_cache
         try:
-            data: dict[str, Any] = fetch_models_from_api()
-            save_model_cache(data)
-            from dlab.create_dpack import _model_sort_key
-            new_models: list[str] = sorted(set(self._models) | set(data.get("models", [])), key=_model_sort_key)
-            if new_models != self._models:
-                self._models = new_models
-                self.app.call_from_thread(self._rebuild_options, "")
-        except Exception:
-            pass  # Network failure is fine — we have cached/hardcoded models
+            new_models: list[str] = refresh_model_list(self._models)
+        except MODEL_FETCH_ERRORS:
+            return  # Offline: keep the cached/bundled models
+        if new_models != self._models:
+            self._models = new_models
+            self.app.call_from_thread(self._rebuild_options, "")
 
     def _rebuild_options(self, query: str) -> None:
         """Rebuild the OptionList with current model list, filtered by query."""
@@ -640,7 +647,7 @@ class ModelScreen(Screen):
 
         model: str = self.query_one("#model-input", Input).value.strip()
         if not model:
-            model = "opencode/big-pickle"
+            model = DEFAULT_MODEL
 
         self.app.wizard_state["default_model"] = model
         self.app.push_screen(PermissionsScreen())
@@ -1230,12 +1237,7 @@ class SummaryScreen(Screen):
         pkg_mgr: str = state.get("package_manager", "pip")
         selected_skills: list[dict[str, Any]] = state.get("selected_skills", [])
 
-        # Determine env file name
-        env_files: dict[str, str] = {
-            "conda": "environment.yml",
-            "pixi": "pixi.toml",
-        }
-        env_file: str = env_files.get(pkg_mgr, "requirements.txt")
+        env_file: str = ENV_FILES[pkg_mgr]
 
         lines: list[str] = [
             f"[green bold]decision-pack created: {dpack_path}[/green bold]",
@@ -1308,8 +1310,13 @@ class SummaryScreen(Screen):
         output_dir: Path = Path(self.app.output_dir)
         dpack_dir: Path = output_dir / state["name"]
 
-        # Pre-create collision check
-        if dpack_dir.exists() and not state.get("overwrite_existing"):
+        # Pre-create collision check (generate_dpack enforces the same rule)
+        kind: str = classify_target(dpack_dir)
+        if kind == "foreign":
+            result_label.update("[red]A directory with this name exists and was not created by dlab; "
+                                "go back and choose another name.[/red]")
+            return
+        if kind == "owned" and not state.get("overwrite_existing"):
             result_label.update("[red]decision-pack directory exists![/red]")
             self.query_one("#overwrite-btn", Button).display = True
             return
@@ -1338,7 +1345,7 @@ class SummaryScreen(Screen):
         self.query_one("#done-btn", Button).display = True
 
     def _on_create_error(self, error_msg: str) -> None:
-        self.query_one("#result-label", Label).update(f"[red]Error: {error_msg}[/red]")
+        self.query_one("#result-label", Label).update(f"[red]Error: {escape(error_msg)}[/red]")
         self.query_one("#create-btn", Button).display = False
         self.query_one("#keep-btn", Button).display = True
         self.query_one("#back-btn", Button).label = "← Go Back (fix & retry)"

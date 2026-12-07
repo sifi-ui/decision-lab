@@ -1,24 +1,31 @@
 """
-decision-pack scaffolding logic for dlab.
+decision-pack scaffolding logic for dlab (golden path G4).
 
 Generates a valid decision-pack directory structure from a configuration dict.
 The TUI wizard (CreateDpackApp) is separate and calls generate_dpack().
+
+Protocol (modelled by golden/specs/create/CreateDpack.tla): every input is validated,
+the target is classified (absent, empty, owned by dlab, foreign), the whole pack is
+built in a sibling temp dir, and only then swapped into place with
+dlab.fs_atomic.replace_dir. A foreign non-empty directory is never replaced.
 """
 
 import io
 import json
+import platform
 import re
-import shutil
-import tempfile
 import zipfile
 from collections.abc import Callable
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from dhub.cli.config import build_headers, get_api_url, get_optional_token, raise_for_status
 import httpx
 import yaml
+from dhub.cli.config import build_headers, get_api_url, get_optional_token, raise_for_status
+
+from dlab import fs_atomic, names, parallel_config
+from dlab.config import DEFAULT_MODEL
 
 
 def _load_bundled_models() -> dict[str, Any]:
@@ -33,6 +40,9 @@ KNOWN_PROVIDER_ENVS: dict[str, list[str]] = _BUNDLED["provider_envs"]
 
 CACHE_DIR: Path = Path.home() / ".cache" / "dlab"
 MODEL_CACHE_FILE: Path = CACHE_DIR / "models.json"
+
+# Errors a models.dev refresh can raise; callers treat them as "keep the cached list".
+MODEL_FETCH_ERRORS: tuple[type[BaseException], ...] = (httpx.HTTPError, OSError, ValueError)
 
 
 def fetch_models_from_api() -> dict[str, Any]:
@@ -88,7 +98,7 @@ def save_model_cache(data: dict[str, Any]) -> None:
     MODEL_CACHE_FILE.write_text(json.dumps(data))
 
 
-def _model_sort_key(model_id: str) -> tuple[int, str]:
+def model_sort_key(model_id: str) -> tuple[int, str]:
     """Sort key: (provider_rank, model_id) for popularity-based ordering."""
     provider: str = model_id.split("/")[0] if "/" in model_id else model_id
     rank: int = PROVIDER_RANK.get(provider, _DEFAULT_RANK)
@@ -106,7 +116,31 @@ def get_model_list() -> list[str]:
     """
     cached: dict[str, Any] = load_cached_models()
     all_models: set[str] = set(KNOWN_MODELS) | set(cached.get("models", []))
-    return sorted(all_models, key=_model_sort_key)
+    return sorted(all_models, key=model_sort_key)
+
+
+def refresh_model_list(current: list[str]) -> list[str]:
+    """
+    Fetch models.dev, cache the result, and merge it into ``current``.
+
+    Parameters
+    ----------
+    current : list[str]
+        The model list already shown.
+
+    Returns
+    -------
+    list[str]
+        The merged list, sorted by provider popularity.
+
+    Raises
+    ------
+    httpx.HTTPError, OSError, ValueError
+        When models.dev cannot be reached or parsed (see MODEL_FETCH_ERRORS).
+    """
+    data: dict[str, Any] = fetch_models_from_api()
+    save_model_cache(data)
+    return sorted(set(current) | set(data.get("models", [])), key=model_sort_key)
 
 
 def get_provider_env_vars(model_id: str) -> list[str]:
@@ -157,7 +191,20 @@ KNOWN_BASE_IMAGES: list[str] = [
     "node:20-slim",
 ]
 
-NAME_PATTERN: re.Pattern[str] = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+PACKAGE_MANAGER_BASE_IMAGES: dict[str, str] = {
+    "conda": "continuumio/miniconda3:latest",
+    "pip": "python:3.11-slim",
+    "uv": "python:3.11-slim",
+    "pixi": "debian:bookworm-slim",
+}
+
+# The one map from package manager to the dependency file it reads in docker/.
+ENV_FILES: dict[str, str] = {
+    "conda": "environment.yml",
+    "pip": "requirements.txt",
+    "uv": "requirements.txt",
+    "pixi": "pixi.toml",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +275,128 @@ HARDCODED_PERMISSIONS: dict[str, str] = {
 
 
 # ---------------------------------------------------------------------------
+# Create protocol: phases, ownership marker, target classification
+# ---------------------------------------------------------------------------
+
+# Phases of one generate_dpack run, recorded in order into its history list.
+PHASES: tuple[str, ...] = ("idle", "validated", "building", "swapped", "aborted")
+# Legal phase changes; equal to the transitions of golden/specs/create/CreateDpack.tla.
+TRANSITIONS: frozenset[tuple[str, str]] = frozenset({
+    ("idle", "validated"),
+    ("idle", "aborted"),
+    ("validated", "building"),
+    ("validated", "aborted"),
+    ("building", "swapped"),
+    ("building", "aborted"),
+})
+
+# Sidecar written into every generated pack: marks it as created by dlab (so it may be
+# overwritten on request) and records the phase history of the run that created it.
+MARKER_FILE: str = ".dlab-pack.json"
+MARKER_VERSION: int = 1
+
+# What may sit at the target path: nothing, an empty dir, a dlab pack, or anything else.
+TARGET_KINDS: tuple[str, ...] = ("absent", "empty", "owned", "foreign")
+
+SKELETON_KEYS: tuple[str, ...] = ("skills", "tools", "subagents", "parallel_agents")
+BOOL_KEYS: tuple[str, ...] = ("requires_data", "requires_prompt", "python_lib", "modal_integration",
+                              "dhub_integration", "overwrite_existing")
+CONFIG_KEYS: frozenset[str] = frozenset({
+    "name", "description", "docker_image_name", "default_model", "cli_name", "package_manager",
+    "base_image", "agent_name", "agent_description", "permissions", "skeletons", "selected_skills",
+    "python_lib_name", *BOOL_KEYS,
+})
+MAX_TEXT: int = 2000
+# Docker rejects image references longer than this; dlab.names.image_name has no length cap.
+MAX_IMAGE_REF: int = 255
+EXAMPLE_WORKER: str = "example-worker"
+
+
+def advance(history: list[str], phase: str) -> None:
+    """
+    Append ``phase`` to ``history`` if the move is legal.
+
+    Parameters
+    ----------
+    history : list[str]
+        Phases recorded so far; empty before the run starts.
+    phase : str
+        The phase being entered.
+
+    Raises
+    ------
+    ValueError
+        If the move is not in TRANSITIONS (or the first phase is not ``idle``).
+    """
+    if not history:
+        if phase != "idle":
+            raise ValueError(f"A create run must start in 'idle', not {phase!r}. Fix: record 'idle' first.")
+    elif (history[-1], phase) not in TRANSITIONS:
+        raise ValueError(f"Illegal create phase change {history[-1]!r} -> {phase!r}. "
+                         f"Fix: follow dlab.create_dpack.TRANSITIONS.")
+    history.append(phase)
+
+
+def classify_target(final: Path) -> str:
+    """
+    Classify what is at the decision-pack target path.
+
+    Parameters
+    ----------
+    final : Path
+        The path the pack would be created at.
+
+    Returns
+    -------
+    str
+        ``absent``, ``empty`` (an empty real directory), ``owned`` (a directory holding a
+        valid dlab marker file) or ``foreign`` (anything else: files, symlinks, user dirs).
+    """
+    if final.is_symlink():
+        return "foreign"
+    if not final.exists():
+        return "absent"
+    if not final.is_dir():
+        return "foreign"
+    if not any(final.iterdir()):
+        return "empty"
+    marker: Path = final / MARKER_FILE
+    if marker.is_file() and not marker.is_symlink():
+        try:
+            data: Any = json.loads(marker.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            return "foreign"
+        if isinstance(data, dict) and data.get("dlab_pack") == MARKER_VERSION:
+            return "owned"
+    return "foreign"
+
+
+def target_allowed(kind: str, overwrite: bool) -> bool:
+    """The spec's ``Allowed``: absent or empty targets, or an owned pack with ``overwrite``."""
+    return kind in ("absent", "empty") or (kind == "owned" and overwrite)
+
+
+def check_target(final: Path, overwrite: bool) -> str:
+    """
+    Refuse targets this run may not replace; return the target kind otherwise.
+
+    Raises
+    ------
+    ValueError
+        If the target is foreign, or owned and ``overwrite`` is false.
+    """
+    kind: str = classify_target(final)
+    if target_allowed(kind, overwrite):
+        return kind
+    if kind == "foreign":
+        raise ValueError(f"{final} already exists and was not created by dlab (no {MARKER_FILE}); "
+                         f"dlab never deletes it. Fix: choose another name or output directory, or "
+                         f"move that directory away yourself.")
+    raise ValueError(f"decision-pack {final} already exists. Fix: pass overwrite_existing=True "
+                     f"to replace it, or choose another name.")
+
+
+# ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
 
@@ -243,13 +412,159 @@ def validate_dpack_name(name: str) -> str | None:
     Returns
     -------
     str | None
-        Error message if invalid, None if valid.
+        Error message (ending with a Fix:) if invalid, None if valid.
     """
     if not name:
-        return "Name is required"
-    if not NAME_PATTERN.match(name):
-        return "Name must be alphanumeric (hyphens and underscores allowed, cannot start with - or _)"
+        return "Name is required. Fix: enter a decision-pack name."
+    try:
+        names.dpack_name(name)
+    except ValueError as e:
+        return str(e)
     return None
+
+
+def default_python_lib_name(name: str) -> str:
+    """Derive a valid Python package name (``<name>_lib``) from a decision-pack name."""
+    lib: str = name.lower().replace("-", "_") + "_lib"
+    return lib if not lib[0].isdigit() else f"lib_{lib}"
+
+
+def default_image_name(name: str) -> str:
+    """Derive a valid lowercase Docker image name (``dlab-<name>``) from a decision-pack name."""
+    return "dlab-" + "-".join(part for part in re.split(r"[^a-z0-9]+", name.lower()) if part)
+
+
+def _text(key: str, value: object, default: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or len(value) > MAX_TEXT:
+        raise ValueError(f"Config key '{key}' must be text of at most {MAX_TEXT} characters, got "
+                         f"{type(value).__name__}. Fix: pass a shorter string.")
+    return value
+
+
+def _flag(key: str, value: object, default: bool) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be true or false, got {value!r}. Fix: pass a bool.")
+    return value
+
+
+def _ident(kind: str, value: object) -> str:
+    if not isinstance(value, str) or not names.IDENT.fullmatch(value):
+        raise ValueError(f"Invalid {kind} {value!r}: letters, digits, '-' or '_', starting with a letter "
+                         f"or digit, max 64 chars. Fix: use the exact slug Decision Hub lists.")
+    return value
+
+
+def _image(key: str, value: object) -> str:
+    ref: str = names.image_name(value)
+    if len(ref) > MAX_IMAGE_REF:
+        raise ValueError(f"Config key '{key}' is {len(ref)} characters; Docker allows {MAX_IMAGE_REF}. "
+                         f"Fix: use a shorter image reference.")
+    return ref
+
+
+def _mapping(key: str, value: object) -> dict[Any, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Config key '{key}' must be a mapping, got {type(value).__name__}. Fix: pass a dict.")
+    return value
+
+
+def validate_config(config: dict[str, Any]) -> dict[str, Any]:
+    """
+    Validate a generate_dpack config and return a normalized copy with defaults applied.
+
+    Every value that becomes a path, a Dockerfile/pixi.toml token or a YAML value is
+    checked here; text fields are later written only through yaml.safe_dump/json.
+
+    Parameters
+    ----------
+    config : dict[str, Any]
+        User config (see generate_dpack). It is not modified.
+
+    Returns
+    -------
+    dict[str, Any]
+        The normalized config.
+
+    Raises
+    ------
+    ValueError
+        On unknown keys or invalid values; the message ends with ``Fix:``.
+    """
+    if not isinstance(config, dict):
+        raise ValueError("generate_dpack config must be a dict. Fix: pass a dict with at least 'name'.")
+    unknown: list[str] = sorted(str(k) for k in set(config) - CONFIG_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown config key(s) {unknown}. Fix: remove them; valid keys are {sorted(CONFIG_KEYS)}.")
+    error: str | None = validate_dpack_name(config.get("name", ""))
+    if error:
+        raise ValueError(error)
+    name: str = config["name"]
+
+    cfg: dict[str, Any] = {"name": name}
+    cfg["description"] = _text("description", config.get("description"), f"dlab decision-pack: {name}")
+    cfg["docker_image_name"] = _image("docker_image_name", config.get("docker_image_name") or default_image_name(name))
+    cfg["default_model"] = names.model_id(config.get("default_model") or DEFAULT_MODEL)
+    cli_name: object = config.get("cli_name") or ""
+    cfg["cli_name"] = names.cli_name(cli_name) if cli_name else ""
+
+    pkg_mgr: object = config.get("package_manager") or "pip"
+    if pkg_mgr not in PACKAGE_MANAGER_BASE_IMAGES:
+        raise ValueError(f"Unknown package_manager {pkg_mgr!r}. Fix: use one of {sorted(PACKAGE_MANAGER_BASE_IMAGES)}.")
+    cfg["package_manager"] = pkg_mgr
+    cfg["base_image"] = _image("base_image", config.get("base_image") or PACKAGE_MANAGER_BASE_IMAGES[pkg_mgr])
+
+    cfg["agent_name"] = names.agent_name(config.get("agent_name") or "orchestrator")
+    cfg["agent_description"] = _text("agent_description", config.get("agent_description"),
+                                     f"Main orchestrator for {name}")
+
+    for key, default in (("requires_data", True), ("requires_prompt", True), ("python_lib", False),
+                         ("modal_integration", False), ("dhub_integration", False),
+                         ("overwrite_existing", False)):
+        cfg[key] = _flag(key, config.get(key), default)
+
+    lib_name: object = config.get("python_lib_name") or ""
+    if cfg["python_lib"]:
+        cfg["python_lib_name"] = names.python_module(lib_name or default_python_lib_name(name))
+    elif lib_name:
+        raise ValueError("python_lib_name is set but python_lib is false. Fix: set python_lib=True or drop the name.")
+    else:
+        cfg["python_lib_name"] = ""
+
+    perms: dict[Any, Any] = _mapping("permissions", config.get("permissions"))
+    known_perms: set[str] = {k for k, _l, _d, _v in CONFIGURABLE_PERMISSIONS}
+    for key, value in perms.items():
+        if key not in known_perms:
+            raise ValueError(f"Unknown permission {key!r}. Fix: use one of {sorted(known_perms)}.")
+        if value not in ("allow", "deny"):
+            raise ValueError(f"Permission {key!r} must be 'allow' or 'deny', got {value!r}. Fix: use one of those.")
+    cfg["permissions"] = dict(perms)
+
+    skels: dict[Any, Any] = _mapping("skeletons", config.get("skeletons"))
+    for key, value in skels.items():
+        if key not in SKELETON_KEYS:
+            raise ValueError(f"Unknown skeleton {key!r}. Fix: use one of {list(SKELETON_KEYS)}.")
+        _flag(f"skeletons.{key}", value, False)
+    cfg["skeletons"] = {k: bool(skels.get(k, False)) for k in SKELETON_KEYS}
+    if cfg["agent_name"] == EXAMPLE_WORKER and (cfg["skeletons"]["subagents"] or cfg["skeletons"]["parallel_agents"]):
+        raise ValueError(f"agent_name {EXAMPLE_WORKER!r} collides with the example subagent. "
+                         f"Fix: choose another agent_name.")
+
+    skills: object = config.get("selected_skills") or []
+    if not isinstance(skills, list):
+        raise ValueError("selected_skills must be a list of {org_slug, skill_name} dicts. Fix: pass a list.")
+    cfg["selected_skills"] = []
+    for skill in skills:
+        if not isinstance(skill, dict):
+            raise ValueError(f"selected_skills entry {skill!r} is not a dict. Fix: pass {{org_slug, skill_name}}.")
+        cfg["selected_skills"].append({"org_slug": _ident("skill org", skill.get("org_slug")),
+                                       "skill_name": _ident("skill name", skill.get("skill_name"))})
+    return cfg
 
 
 def filter_models(query: str, models: list[str] | None = None) -> list[str]:
@@ -270,7 +585,7 @@ def filter_models(query: str, models: list[str] | None = None) -> list[str]:
     """
     source: list[str] = models if models is not None else KNOWN_MODELS
     if not query:
-        return sorted(source, key=_model_sort_key)
+        return sorted(source, key=model_sort_key)
     q: str = query.lower()
 
     provider_starts: list[str] = []
@@ -287,9 +602,9 @@ def filter_models(query: str, models: list[str] | None = None) -> list[str]:
             name_contains.append(m)
 
     return (
-        sorted(provider_starts, key=_model_sort_key)
-        + sorted(provider_contains, key=_model_sort_key)
-        + sorted(name_contains, key=_model_sort_key)
+        sorted(provider_starts, key=model_sort_key)
+        + sorted(provider_contains, key=model_sort_key)
+        + sorted(name_contains, key=model_sort_key)
     )
 
 
@@ -381,7 +696,13 @@ def download_skill(org: str, name: str, dest: Path) -> Path:
     -------
     Path
         Path to the extracted skill directory.
+
+    Raises
+    ------
+    ValueError
+        If ``org`` or ``name`` is not a plain slug.
     """
+    org, name = _ident("skill org", org), _ident("skill name", name)
     resp: httpx.Response = httpx.get(
         f"{get_api_url()}/v1/skills/{org}/{name}/download",
         headers=_dhub_headers(),
@@ -408,6 +729,29 @@ def download_skill(org: str, name: str, dest: Path) -> Path:
 # File content generators
 # ---------------------------------------------------------------------------
 
+def dump_yaml(data: dict[str, Any]) -> str:
+    """
+    Render ``data`` as YAML that parses back to exactly ``data``.
+
+    Readable Unicode is kept when it round-trips; otherwise everything non-ASCII is escaped.
+    """
+    text: str = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=float("inf"))
+    if yaml.safe_load(text) != data:
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=False, width=float("inf"))
+    return text
+
+
+def frontmatter(data: dict[str, Any], body: str, comment: str = "") -> str:
+    """Render a Markdown file with YAML frontmatter built by yaml.safe_dump."""
+    note: str = f"# {comment}\n" if comment else ""
+    return f"---\n{note}{dump_yaml(data)}---\n\n{body}\n"
+
+
+def _toml_str(value: str) -> str:
+    """A TOML basic string (JSON escaping is a subset of TOML's)."""
+    return json.dumps(value)
+
+
 def _build_config_yaml(config: dict[str, Any]) -> str:
     """Build config.yaml content."""
     data: dict[str, Any] = {
@@ -415,15 +759,14 @@ def _build_config_yaml(config: dict[str, Any]) -> str:
         "description": config["description"],
         "docker_image_name": config["docker_image_name"],
         "default_model": config["default_model"],
-        "requires_data": config.get("requires_data", True),
-        "requires_prompt": config.get("requires_prompt", True),
+        "requires_data": config["requires_data"],
+        "requires_prompt": config["requires_prompt"],
     }
-    cli_name: str = config.get("cli_name", "")
-    if cli_name and cli_name != config["name"]:
-        data["cli_name"] = cli_name
-    content: str = yaml.dump(data, default_flow_style=False, sort_keys=False)
+    if config["cli_name"] and config["cli_name"] != config["name"]:
+        data["cli_name"] = config["cli_name"]
+    content: str = dump_yaml(data)
 
-    if config.get("modal_integration"):
+    if config["modal_integration"]:
         content += (
             "\n# Scripts listed here run inside the container before/after the agent's run.\n"
             "hooks:\n"
@@ -440,23 +783,13 @@ def _build_config_yaml(config: dict[str, Any]) -> str:
     return content
 
 
-PACKAGE_MANAGER_BASE_IMAGES: dict[str, str] = {
-    "conda": "continuumio/miniconda3:latest",
-    "pip": "python:3.11-slim",
-    "uv": "python:3.11-slim",
-    "pixi": "debian:bookworm-slim",
-}
-
-
 def _build_dockerfile(config: dict[str, Any]) -> str:
-    """Build Dockerfile content based on package manager choice."""
-    pkg_mgr: str = config.get("package_manager", "pip")
-    python_lib: bool = config.get("python_lib", False)
-    python_lib_name: str = config.get("python_lib_name", "")
-    modal_integration: bool = config.get("modal_integration", False)
-    base_image: str = config.get("base_image", PACKAGE_MANAGER_BASE_IMAGES.get(pkg_mgr, "python:3.11-slim"))
+    """Build Dockerfile content based on package manager choice (all tokens are validated names)."""
+    pkg_mgr: str = config["package_manager"]
+    python_lib_name: str = config["python_lib_name"]
+    modal_integration: bool = config["modal_integration"]
 
-    lines: list[str] = [f"FROM {base_image}", "", "WORKDIR /workspace", ""]
+    lines: list[str] = [f"FROM {config['base_image']}", "", "WORKDIR /workspace", ""]
 
     if pkg_mgr == "conda":
         lines.extend([
@@ -492,24 +825,23 @@ def _build_dockerfile(config: dict[str, Any]) -> str:
             "",
         ])
 
-    # Optional: python lib and modal app
-    pythonpath_parts: list[str] = []
-    if python_lib and python_lib_name:
+    if python_lib_name:
         lines.append(f"COPY {python_lib_name}/ /opt/{python_lib_name}/")
-        pythonpath_parts.append("/opt")
     if modal_integration:
         lines.append("COPY modal_app/ /opt/modal_app/")
-        if "/opt" not in pythonpath_parts:
-            pythonpath_parts.append("/opt")
-    if pythonpath_parts:
-        lines.append(f'ENV PYTHONPATH="{":".join(pythonpath_parts)}"')
-    if python_lib or modal_integration:
+    if python_lib_name or modal_integration:
+        lines.append('ENV PYTHONPATH="/opt"')
         lines.append("")
 
     lines.append('CMD ["/bin/bash"]')
     lines.append("")
 
     return "\n".join(lines)
+
+
+def _pixi_platform() -> str:
+    machine: str = platform.machine()
+    return "linux-aarch64" if machine in ("aarch64", "arm64") else "linux-64"
 
 
 def _build_env_file(config: dict[str, Any]) -> tuple[str, str]:
@@ -521,16 +853,13 @@ def _build_env_file(config: dict[str, Any]) -> tuple[str, str]:
         (filename, content) — e.g. ("environment.yml", "...") or
         ("requirements.txt", "...").
     """
-    pkg_mgr: str = config.get("package_manager", "pip")
-    docker_image_name: str = config.get("docker_image_name", f"dlab-{config.get('name', 'dpack')}")
-    modal: bool = config.get("modal_integration", False)
-    dhub: bool = config.get("dhub_integration", False)
+    pkg_mgr: str = config["package_manager"]
+    filename: str = ENV_FILES[pkg_mgr]
 
-    # Collect pip-only packages
     pip_pkgs: list[str] = []
-    if dhub:
+    if config["dhub_integration"]:
         pip_pkgs.append("dhub-cli")
-    if modal:
+    if config["modal_integration"]:
         pip_pkgs.append("modal")
 
     if pkg_mgr == "conda":
@@ -549,25 +878,18 @@ def _build_env_file(config: dict[str, Any]) -> tuple[str, str]:
             "  # - pandas\n"
             f"{pip_section}"
         )
-        return ("environment.yml", content)
+        return (filename, content)
 
     if pkg_mgr == "pixi":
         pypi_section: str = ""
         if pip_pkgs:
             pypi_lines: str = "\n".join(f'{p} = "*"' for p in pip_pkgs)
             pypi_section = f"\n[pypi-dependencies]\n{pypi_lines}\n"
-        import platform
-        machine: str = platform.machine()
-        if machine == "aarch64" or machine == "arm64":
-            pixi_platform: str = "linux-aarch64"
-        else:
-            pixi_platform = "linux-64"
-
         content = (
             "[project]\n"
-            f'name = "{docker_image_name}"\n'
+            f"name = {_toml_str(config['docker_image_name'])}\n"
             'channels = ["conda-forge"]\n'
-            f'platforms = ["{pixi_platform}"]\n'
+            f"platforms = [{_toml_str(_pixi_platform())}]\n"
             "\n"
             "[dependencies]\n"
             'python = "3.11.*"\n'
@@ -576,9 +898,8 @@ def _build_env_file(config: dict[str, Any]) -> tuple[str, str]:
             '# pandas = "*"\n'
             f"{pypi_section}"
         )
-        return ("pixi.toml", content)
+        return (filename, content)
 
-    # pip or uv
     pip_lines_str: str = "\n".join(pip_pkgs) + "\n" if pip_pkgs else ""
     content = (
         f"{pip_lines_str}"
@@ -586,7 +907,7 @@ def _build_env_file(config: dict[str, Any]) -> tuple[str, str]:
         "# numpy\n"
         "# pandas\n"
     )
-    return ("requirements.txt", content)
+    return (filename, content)
 
 
 def _build_opencode_json(config: dict[str, Any]) -> str:
@@ -595,12 +916,8 @@ def _build_opencode_json(config: dict[str, Any]) -> str:
     Writes ALL permissions explicitly as "allow" or "deny" to avoid
     any "ask" defaults that would block automated (opencode run) mode.
     """
-    user_perms: dict[str, str] = config.get("permissions", {})
-
-    # Build the full permission block
+    user_perms: dict[str, str] = config["permissions"]
     perm: dict[str, Any] = dict(HARDCODED_PERMISSIONS)
-
-    # Add configurable permissions — use user value or default
     for key, _label, _desc, default in CONFIGURABLE_PERMISSIONS:
         perm[key] = user_perms.get(key, default)
 
@@ -608,28 +925,12 @@ def _build_opencode_json(config: dict[str, Any]) -> str:
         "default_agent": config["agent_name"],
         "permission": perm,
     }
-
     return json.dumps(data, indent=2) + "\n"
 
 
-def _build_agent_md(config: dict[str, Any]) -> str:
-    """Build the main agent .md file."""
-    skeletons: dict[str, bool] = config.get("skeletons", {})
-    parallel: bool = skeletons.get("parallel_agents", False)
-    subagents: bool = skeletons.get("subagents", False)
+TOOLS_COMMENT: str = "Tool settings in 'tools' override the permission rules in opencode.json"
 
-    tools_block: str = "  # Tool settings here override the permission rules in opencode.json\n"
-    if parallel:
-        tools_block += "  parallel-agents: true"
-    elif subagents:
-        tools_block += "  read: true\n  edit: true\n  bash: true\n  task: true"
-    else:
-        tools_block += "  read: true"
-
-    prompt: str = "You are an AI assistant. Follow the user's prompt carefully."
-
-    if parallel:
-        prompt += """
+PARALLEL_PROMPT: str = """
 
 ## Spawning Parallel Agents
 
@@ -659,65 +960,120 @@ You can also override models per instance:
 {
   "agent": "example-worker",
   "prompts": ["...", "..."],
-  "models": ["anthropic/claude-sonnet-4-5", "google/gemini-2.5-pro"]
+  "models": ["<PROVIDER/MODEL_A>", "<PROVIDER/MODEL_B>"]
 }
 ```"""
-    elif subagents:
-        prompt += """
+
+SUBAGENT_PROMPT: str = """
 
 ## Using Subagents
 
 Use the `task` tool to delegate work to the "example-worker" subagent.
 Rename and customize `opencode/agents/example-worker.md` for your use case."""
 
-    description: str = config.get("agent_description", f"Main orchestrator for {config['name']}")
 
-    return f"""---
-description: {description}
-mode: primary
-tools:
-{tools_block}
----
+def _build_agent_md(config: dict[str, Any]) -> str:
+    """Build the main agent .md file (frontmatter via yaml.safe_dump)."""
+    skeletons: dict[str, bool] = config["skeletons"]
+    parallel: bool = skeletons["parallel_agents"]
+    subagents: bool = skeletons["subagents"]
 
-{prompt}
-"""
+    tools: dict[str, bool]
+    if parallel:
+        tools = {"parallel-agents": True}
+    elif subagents:
+        tools = {"read": True, "edit": True, "bash": True, "task": True}
+    else:
+        tools = {"read": True}
+
+    prompt: str = "You are an AI assistant. Follow the user's prompt carefully."
+    if parallel:
+        prompt += PARALLEL_PROMPT
+    elif subagents:
+        prompt += SUBAGENT_PROMPT
+
+    meta: dict[str, Any] = {"description": config["agent_description"], "mode": "primary", "tools": tools}
+    return frontmatter(meta, prompt, TOOLS_COMMENT)
 
 
-EXAMPLE_WORKER_MD: str = """---
-description: Example subagent
-mode: subagent
-tools:
-  # Tool settings here override the permission rules in opencode.json
-  read: true
-  edit: true
-  bash: true
-  parallel-agents: false
----
+def worker_agent_md(description: str) -> str:
+    """
+    The one worker subagent template (used by generate_dpack and the parallel agent wizard).
 
-You are a worker agent. Complete the task described in the prompt.
-"""
+    Parameters
+    ----------
+    description : str
+        Any text; it is written as a YAML value, never spliced into the frontmatter.
 
-EXAMPLE_WORKER_YAML: str = """name: example-worker
-description: "Run multiple worker instances in parallel"
-timeout_minutes: 60
-failure_behavior: continue
+    Returns
+    -------
+    str
+        The agent Markdown file.
+    """
+    meta: dict[str, Any] = {
+        "description": description,
+        "mode": "subagent",
+        "tools": {"read": True, "edit": True, "bash": True, "parallel-agents": False},
+    }
+    return frontmatter(meta, "You are a worker agent. Complete the task described in the prompt.", TOOLS_COMMENT)
 
-max_instances: 3
-default_model: "anthropic/claude-sonnet-4-5"
 
-subagent_suffix_prompt: |
-  When you complete your task, write summary.md with:
-  ## Approach
-  ## Results
-  ## Recommendations
+DEFAULT_SUFFIX_PROMPT: str = """\
+When you complete your task, write a summary.md file with:
 
-summarizer_prompt: |
-  Read all summary.md files from the parallel instances.
-  Create a consolidated comparison of the different approaches.
-  Present facts only — the orchestrator will make the final decision.
+## Approach
+Describe your approach and key decisions.
 
-summarizer_model: "anthropic/claude-sonnet-4-5"
-"""
+## Results
+Present your findings and outputs.
+
+## Recommendations
+Provide actionable recommendations based on your analysis."""
+
+DEFAULT_SUMMARIZER_PROMPT: str = """\
+Read all summary.md files from the parallel instances:
+{summary_paths}
+
+Create a consolidated comparison highlighting:
+- Key differences in approaches
+- Agreement and disagreement across instances
+- Overall recommendations based on all results
+Present facts only — the orchestrator will make the final decision."""
+
+
+def render_parallel_yaml(cfg: dict[str, Any]) -> str:
+    """
+    Render a parallel agent config with dlab.parallel_config.render_yaml and prove it re-reads.
+
+    render_yaml dumps with allow_unicode=True, so a few code points (e.g. U+0085) do not
+    survive a round trip; such text is refused instead of being written altered.
+
+    Raises
+    ------
+    ValueError
+        If the config is invalid, or would not load back exactly as given.
+    """
+    text: str = parallel_config.render_yaml(cfg)
+    if yaml.safe_load(text) != parallel_config.validate(cfg):
+        raise ValueError("The parallel agent text contains characters YAML cannot store unchanged "
+                         "(such as U+0085 or U+2028). Fix: remove those characters.")
+    return text
+
+
+def example_parallel_config(default_model: str) -> dict[str, Any]:
+    """The example-worker parallel agent config (rendered by parallel_config.render_yaml)."""
+    return {
+        "name": EXAMPLE_WORKER,
+        "description": "Run multiple worker instances in parallel",
+        "default_model": default_model,
+        "timeout_minutes": 60,
+        "failure_behavior": "continue",
+        "max_instances": 3,
+        "subagent_suffix_prompt": DEFAULT_SUFFIX_PROMPT,
+        "summarizer_prompt": DEFAULT_SUMMARIZER_PROMPT,
+        "summarizer_model": default_model,
+    }
+
 
 def _build_deploy_modal_sh() -> str:
     """Build the deploy_modal.sh hook script.
@@ -744,8 +1100,6 @@ def _build_deploy_modal_sh() -> str:
         "    exit 0",
         "fi",
         "",
-    ]
-    lines.extend([
         'MODAL_APP="/opt/modal_app/example.py"',
         "",
         'if [ -f "$MODAL_APP" ]; then',
@@ -756,8 +1110,9 @@ def _build_deploy_modal_sh() -> str:
         '    echo "Warning: Modal app not found at $MODAL_APP, skipping deploy"',
         "fi",
         "",
-    ])
+    ]
     return "\n".join(lines)
+
 
 def _build_modal_example(dpack_name: str, package_manager: str) -> str:
     """Build the Modal example.py content.
@@ -765,7 +1120,7 @@ def _build_modal_example(dpack_name: str, package_manager: str) -> str:
     Parameters
     ----------
     dpack_name : str
-        decision-pack name (used for the Modal app name).
+        decision-pack name (a validated identifier; used for the Modal app name).
     package_manager : str
         Package manager choice — "conda" uses micromamba image with
         .micromamba_install(); everything else uses debian_slim with
@@ -835,7 +1190,7 @@ _modal_app_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
 
 {image_block}
 
-app = modal.App("{dpack_name}-compute")
+app = modal.App({json.dumps(f"{dpack_name}-compute")})
 
 
 @app.function(image=image, timeout=3600)
@@ -844,7 +1199,20 @@ def run_compute(data: dict) -> dict:
     return {{"status": "done", "input_keys": list(data.keys())}}
 '''
 
+
+# The agent's JSON reaches Python as one argv element (Bun.$ escapes interpolations), never
+# as source text, so no quoting in the data can change the program.
 RUN_ON_MODAL_TS: str = """import { tool } from "@opencode-ai/plugin"
+
+const APP_NAME = <APP_NAME>
+
+const PY_CODE = `
+import json, sys, modal
+f = modal.Function.from_name(sys.argv[1], "run_compute")
+data = json.loads(sys.argv[2])
+result = f.remote(data)
+print(json.dumps(result))
+`.trim()
 
 export default tool({
   description: `Run a computation on Modal cloud.
@@ -860,14 +1228,7 @@ pre-run hook deploy_modal.sh).`,
   },
 
   async execute(args) {
-    const pyCode = `
-import json, modal
-f = modal.Function.from_name("<APP_NAME>", "run_compute")
-data = json.loads('${args.data.replace(/'/g, "\\'")}')
-result = f.remote(data)
-print(json.dumps(result))
-`.trim()
-    const result = await Bun.$`python -c "${pyCode}" 2>&1`.nothrow()
+    const result = await Bun.$`python -c ${PY_CODE} ${APP_NAME} ${args.data} 2>&1`.nothrow()
     const output = result.text().trim()
     if (result.exitCode !== 0) {
       return `ERROR (exit code ${result.exitCode}):\\n${output}`
@@ -890,16 +1251,107 @@ export default tool({
 })
 """
 
-EXAMPLE_SKILL_MD: str = """---
-name: Example Skill
-description: An example skill. Replace with domain-specific knowledge.
----
+EXAMPLE_SKILL_MD: str = frontmatter(
+    {"name": "Example Skill", "description": "An example skill. Replace with domain-specific knowledge."},
+    "# Example Skill\n\nAdd domain-specific knowledge, best practices, API references,\n"
+    "or other context that helps the agent do its job better.",
+)
 
-# Example Skill
 
-Add domain-specific knowledge, best practices, API references,
-or other context that helps the agent do its job better.
-"""
+def _marker_text(name: str, history: list[str]) -> str:
+    return json.dumps({"dlab_pack": MARKER_VERSION, "name": name, "history": history}, indent=2) + "\n"
+
+
+def _build_tree(root: Path, config: dict[str, Any], history: list[str],
+                progress: Callable[[str], None]) -> None:
+    """Write every file of the pack under ``root`` (a fresh temp dir)."""
+    name: str = config["name"]
+    skeletons: dict[str, bool] = config["skeletons"]
+
+    progress("Creating directory structure...")
+    docker_dir: Path = root / "docker"
+    docker_dir.mkdir()
+    opencode_dir: Path = root / "opencode"
+    agents_dir: Path = opencode_dir / "agents"
+    agents_dir.mkdir(parents=True)
+    (root / MARKER_FILE).write_text(_marker_text(name, history))
+
+    progress("Writing config.yaml...")
+    (root / "config.yaml").write_text(_build_config_yaml(config))
+
+    progress("Writing Dockerfile...")
+    (docker_dir / "Dockerfile").write_text(_build_dockerfile(config))
+    env_filename, env_content = _build_env_file(config)
+    (docker_dir / env_filename).write_text(env_content)
+
+    lib_name: str = config["python_lib_name"]
+    if lib_name:
+        (docker_dir / lib_name).mkdir()
+        (docker_dir / lib_name / "__init__.py").write_text(
+            f'"""{lib_name} — custom Python library for {name}."""\n')
+
+    if config["modal_integration"]:
+        progress("Setting up Modal integration...")
+        modal_dir: Path = docker_dir / "modal_app"
+        modal_dir.mkdir()
+        (modal_dir / "__init__.py").write_text("")
+        (modal_dir / "example.py").write_text(_build_modal_example(name, config["package_manager"]))
+        (root / "deploy_modal.sh").write_text(_build_deploy_modal_sh())
+
+    progress("Writing opencode config...")
+    (opencode_dir / "opencode.json").write_text(_build_opencode_json(config))
+    (agents_dir / f"{config['agent_name']}.md").write_text(_build_agent_md(config))
+
+    if skeletons["subagents"] or skeletons["parallel_agents"]:
+        (agents_dir / f"{EXAMPLE_WORKER}.md").write_text(worker_agent_md("Example subagent"))
+
+    if skeletons["parallel_agents"]:
+        pa_dir: Path = opencode_dir / "parallel_agents"
+        pa_dir.mkdir()
+        (pa_dir / f"{EXAMPLE_WORKER}.yaml").write_text(
+            render_parallel_yaml(example_parallel_config(config["default_model"])))
+
+    if skeletons["tools"]:
+        progress("Creating tool templates...")
+        tools_dir: Path = opencode_dir / "tools"
+        tools_dir.mkdir()
+        (tools_dir / "example-tool.ts").write_text(EXAMPLE_TOOL_TS)
+        if config["modal_integration"]:
+            (tools_dir / "run-on-modal.ts").write_text(
+                RUN_ON_MODAL_TS.replace("<APP_NAME>", json.dumps(f"{name}-compute")))
+
+    skills_dir: Path = opencode_dir / "skills"
+    if skeletons["skills"]:
+        (skills_dir / "example-skill").mkdir(parents=True)
+        (skills_dir / "example-skill" / "SKILL.md").write_text(EXAMPLE_SKILL_MD)
+
+    if config["dhub_integration"]:
+        progress("Downloading dhub-cli skill...")
+        skills_dir.mkdir(parents=True, exist_ok=True)
+        download_skill("pymc-labs", "dhub-cli", skills_dir)
+
+    if config["selected_skills"]:
+        progress("Downloading skills from Decision Hub...")
+        skills_dir.mkdir(parents=True, exist_ok=True)
+        for skill in config["selected_skills"]:
+            download_skill(skill["org_slug"], skill["skill_name"], skills_dir)
+
+    env_vars: list[str] = list(get_provider_env_vars(config["default_model"]))
+    if config["modal_integration"]:
+        env_vars.extend(["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"])
+    if env_vars:
+        env_lines: list[str] = [
+            f"# Environment variables for {name}",
+            "# Copy this file to .env and fill in your keys:",
+            "#   cp .env.example .env",
+            "",
+        ]
+        env_lines.extend(f"{var}=your-key-here" for var in env_vars if names.IDENT.fullmatch(var))
+        env_lines.append("")
+        (root / ".env.example").write_text("\n".join(env_lines))
+
+    (root / ".gitignore").write_text(".env\n*.env\n!.env.example\n")
+    progress("Finalizing...")
 
 
 # ---------------------------------------------------------------------------
@@ -910,20 +1362,30 @@ def generate_dpack(
     output_dir: Path,
     config: dict[str, Any],
     on_progress: Callable[[str], None] | None = None,
+    history: list[str] | None = None,
 ) -> Path:
     """
-    Generate a complete decision-pack directory structure.
+    Generate a complete decision-pack directory, atomically.
 
-    Creates in a temp directory first, then moves to final location on success.
+    Validates every input, refuses targets it may not replace, builds the pack in a
+    sibling temp dir and swaps it into ``output_dir / name`` (dlab.fs_atomic.replace_dir).
+    The pack carries ``.dlab-pack.json``: the ownership marker plus this run's history.
 
     Parameters
     ----------
     output_dir : Path
         Parent directory where the decision-pack directory will be created.
     config : dict[str, Any]
-        Configuration dict. See source for supported keys.
+        Configuration dict (not modified). Keys: name (required), description,
+        docker_image_name, default_model, cli_name, package_manager, base_image,
+        agent_name, agent_description, permissions, skeletons, selected_skills,
+        python_lib, python_lib_name, modal_integration, dhub_integration,
+        requires_data, requires_prompt, overwrite_existing.
     on_progress : Callable[[str], None] | None
-        Optional callback for progress messages.
+        Optional callback for progress messages. If it raises, the build aborts and
+        the target is left as it was.
+    history : list[str] | None
+        Optional list that receives each phase of this run as it happens (see TRANSITIONS).
 
     Returns
     -------
@@ -933,164 +1395,34 @@ def generate_dpack(
     Raises
     ------
     ValueError
-        If name is invalid or directory already exists.
+        On invalid input, or a target that is foreign or owned without overwrite_existing.
     """
-    name: str = config["name"]
-    error: str | None = validate_dpack_name(name)
-    if error:
-        raise ValueError(error)
+    record: list[str] = [] if history is None else history
+    advance(record, "idle")
+    try:
+        cfg: dict[str, Any] = validate_config(config)
+    except ValueError:
+        advance(record, "aborted")
+        raise
+    advance(record, "validated")
 
-    # Apply defaults
-    config.setdefault("description", f"dlab decision-pack: {name}")
-    config.setdefault("docker_image_name", f"dlab-{name}")
-    config.setdefault("package_manager", "pip")
-    pkg_mgr: str = config["package_manager"]
-    config.setdefault("base_image", PACKAGE_MANAGER_BASE_IMAGES.get(pkg_mgr, "python:3.11-slim"))
-    config.setdefault("default_model", "opencode/big-pickle")
-    config.setdefault("requires_data", True)
-    config.setdefault("requires_prompt", True)
-    config.setdefault("cli_name", "")
-    config.setdefault("agent_name", "orchestrator")
-    config.setdefault("agent_description", f"Main orchestrator for {name}")
-    config.setdefault("permissions", {})
-    config.setdefault("skeletons", {})
-    config.setdefault("selected_skills", [])
-    config.setdefault("python_lib", False)
-    config.setdefault("python_lib_name", "")
-    config.setdefault("modal_integration", False)
-    config.setdefault("dhub_integration", False)
-
-    skeletons: dict[str, bool] = config["skeletons"]
+    final_dir: Path = Path(output_dir) / cfg["name"]
+    try:
+        check_target(final_dir, cfg["overwrite_existing"])
+    except ValueError:
+        advance(record, "aborted")
+        raise
+    advance(record, "building")
 
     def _progress(msg: str) -> None:
-        if on_progress:
+        if on_progress is not None:
             on_progress(msg)
 
-    final_dir: Path = output_dir / name
-    overwrite: bool = config.get("overwrite_existing", False)
-    if final_dir.exists() and not overwrite:
-        raise ValueError(f"Directory already exists: {final_dir}")
-
-    # Build in a temp directory, move to final location on success
-    with tempfile.TemporaryDirectory(prefix=f"dlab-{name}-") as tmp:
-        dpack_dir: Path = Path(tmp) / name
-
-        _progress("Creating directory structure...")
-        dpack_dir.mkdir(parents=True)
-        (dpack_dir / "docker").mkdir()
-        opencode_dir: Path = dpack_dir / "opencode"
-        opencode_dir.mkdir()
-        agents_dir: Path = opencode_dir / "agents"
-        agents_dir.mkdir()
-
-        _progress("Writing config.yaml...")
-        (dpack_dir / "config.yaml").write_text(_build_config_yaml(config))
-
-        _progress("Writing Dockerfile...")
-        (dpack_dir / "docker" / "Dockerfile").write_text(_build_dockerfile(config))
-
-        env_filename: str
-        env_content: str
-        env_filename, env_content = _build_env_file(config)
-        (dpack_dir / "docker" / env_filename).write_text(env_content)
-
-        if config.get("python_lib") and config.get("python_lib_name"):
-            lib_name: str = config["python_lib_name"]
-            lib_dir: Path = dpack_dir / "docker" / lib_name
-            lib_dir.mkdir()
-            (lib_dir / "__init__.py").write_text(
-                f'"""{lib_name} — custom Python library for {name}."""\n'
-            )
-
-        if config.get("modal_integration"):
-            _progress("Setting up Modal integration...")
-            modal_dir: Path = dpack_dir / "docker" / "modal_app"
-            modal_dir.mkdir()
-            (modal_dir / "__init__.py").write_text("")
-            (modal_dir / "example.py").write_text(
-                _build_modal_example(name, config["package_manager"])
-            )
-            (dpack_dir / "deploy_modal.sh").write_text(
-                _build_deploy_modal_sh()
-            )
-
-        _progress("Writing opencode config...")
-        (opencode_dir / "opencode.json").write_text(_build_opencode_json(config))
-
-        agent_name: str = config["agent_name"]
-        (agents_dir / f"{agent_name}.md").write_text(_build_agent_md(config))
-
-        has_subagents: bool = skeletons.get("subagents", False) or skeletons.get("parallel_agents", False)
-        if has_subagents:
-            (agents_dir / "example-worker.md").write_text(EXAMPLE_WORKER_MD)
-
-        if skeletons.get("parallel_agents", False):
-            pa_dir: Path = opencode_dir / "parallel_agents"
-            pa_dir.mkdir()
-            (pa_dir / "example-worker.yaml").write_text(EXAMPLE_WORKER_YAML)
-
-        if skeletons.get("tools", False):
-            _progress("Creating tool templates...")
-            tools_dir: Path = opencode_dir / "tools"
-            tools_dir.mkdir()
-            (tools_dir / "example-tool.ts").write_text(EXAMPLE_TOOL_TS)
-
-            if config.get("modal_integration"):
-                modal_app_name: str = f"{name}-compute"
-                (tools_dir / "run-on-modal.ts").write_text(
-                    RUN_ON_MODAL_TS.replace("<APP_NAME>", modal_app_name)
-                )
-
-        if skeletons.get("skills", False):
-            skills_dir: Path = opencode_dir / "skills"
-            skills_dir.mkdir(exist_ok=True)
-            example_skill_dir: Path = skills_dir / "example-skill"
-            example_skill_dir.mkdir()
-            (example_skill_dir / "SKILL.md").write_text(EXAMPLE_SKILL_MD)
-
-        # Decision Hub integration: download dhub-cli skill
-        if config.get("dhub_integration"):
-            _progress("Downloading dhub-cli skill...")
-            skills_dir = opencode_dir / "skills"
-            skills_dir.mkdir(exist_ok=True)
-            download_skill("pymc-labs", "dhub-cli", skills_dir)
-
-        # User-selected skills from Decision Hub
-        selected_skills: list[dict[str, Any]] = config["selected_skills"]
-        if selected_skills:
-            _progress("Downloading skills from Decision Hub...")
-            skills_dir = opencode_dir / "skills"
-            skills_dir.mkdir(exist_ok=True)
-            for skill in selected_skills:
-                org: str = skill["org_slug"]
-                sname: str = skill["skill_name"]
-                download_skill(org, sname, skills_dir)
-
-        # .env.example
-        env_vars: list[str] = list(get_provider_env_vars(config["default_model"]))
-        if config.get("modal_integration"):
-            env_vars.extend(["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"])
-        if env_vars:
-            env_lines: list[str] = [
-                f"# Environment variables for {name}",
-                "# Copy this file to .env and fill in your keys:",
-                "#   cp .env.example .env",
-                "",
-            ]
-            for var in env_vars:
-                env_lines.append(f"{var}=your-key-here")
-            env_lines.append("")
-            (dpack_dir / ".env.example").write_text("\n".join(env_lines))
-
-        (dpack_dir / ".gitignore").write_text(".env\n*.env\n!.env.example\n")
-
-        # Move to final location
-        _progress("Finalizing...")
-        if final_dir.exists() and overwrite:
-            shutil.rmtree(final_dir)
-        try:
-            dpack_dir.rename(final_dir)
-        except OSError:
-            shutil.copytree(dpack_dir, final_dir)
-
+    try:
+        fs_atomic.replace_dir(final_dir, lambda tmp: _build_tree(tmp, cfg, list(record), _progress))
+    except BaseException:
+        advance(record, "aborted")
+        raise
+    advance(record, "swapped")
+    fs_atomic.write_text(final_dir / MARKER_FILE, _marker_text(cfg["name"], record))
     return final_dir

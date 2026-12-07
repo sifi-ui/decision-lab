@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -21,50 +22,22 @@ from textual.widgets import (
     OptionList,
     TextArea,
 )
+from textual.markup import escape
 from textual.widgets.option_list import Option
 
-from textual import work
-
-from dlab.config import load_dpack_config
-from dlab.create_dpack import filter_models, get_model_list
+from dlab import fs_atomic, names
+from dlab.config import DEFAULT_MODEL, load_dpack_config
+from dlab.create_dpack import (
+    DEFAULT_SUFFIX_PROMPT,
+    DEFAULT_SUMMARIZER_PROMPT,
+    MODEL_FETCH_ERRORS,
+    filter_models,
+    get_model_list,
+    refresh_model_list,
+    render_parallel_yaml,
+    worker_agent_md,
+)
 from dlab.create_dpack_wizard import DpackCheckbox, FormScroll
-
-
-# ---------------------------------------------------------------------------
-# Default prompt templates
-# ---------------------------------------------------------------------------
-
-DEFAULT_SUFFIX_PROMPT: str = """\
-When you complete your task, write a summary.md file with:
-
-## Approach
-Describe your approach and key decisions.
-
-## Results
-Present your findings and outputs.
-
-## Recommendations
-Provide actionable recommendations based on your analysis."""
-
-DEFAULT_SUMMARIZER_PROMPT: str = """\
-Read all summary.md files from the parallel instances.
-Create a consolidated comparison highlighting:
-- Key differences in approaches
-- Agreement and disagreement across instances
-- Overall recommendations based on all results"""
-
-WORKER_AGENT_MD: str = """---
-description: {description}
-mode: subagent
-tools:
-  read: true
-  edit: true
-  bash: true
-  parallel-agents: false
----
-
-You are a worker agent. Complete the task described in the prompt.
-"""
 
 _NEW_AGENT_ID: str = "_new_agent"
 
@@ -239,7 +212,7 @@ class ParallelAgentScreen(Screen):
 
     def on_mount(self) -> None:
         app: CreateParallelAgentApp = self.app
-        self._default_model = app.dpack_config.get("default_model", "")
+        self._default_model = app.dpack_config.get("default_model") or DEFAULT_MODEL
         self._programmatic_fill = True
         self.query_one("#summarizer-model-input", Input).value = self._default_model
         self._refresh_models()
@@ -252,10 +225,11 @@ class ParallelAgentScreen(Screen):
         opencode_json: Path = config_dir / "opencode" / "opencode.json"
         if opencode_json.exists():
             try:
-                data: dict[str, Any] = json.loads(opencode_json.read_text())
-                default_agent = data.get("default_agent", "")
+                data: Any = json.loads(opencode_json.read_text())
             except (json.JSONDecodeError, OSError):
-                pass
+                data = {}
+            if isinstance(data, dict):
+                default_agent = str(data.get("default_agent", ""))
 
         # Find which agents already have a parallel config
         pa_dir: Path = config_dir / "opencode" / "parallel_agents"
@@ -309,19 +283,13 @@ class ParallelAgentScreen(Screen):
     @work(thread=True)
     def _refresh_models(self) -> None:
         """Fetch models from API in background and refresh the list."""
-        from dlab.create_dpack import fetch_models_from_api, save_model_cache, _model_sort_key
         try:
-            data: dict[str, Any] = fetch_models_from_api()
-            save_model_cache(data)
-            new_models: list[str] = sorted(
-                set(self._models) | set(data.get("models", [])),
-                key=_model_sort_key,
-            )
-            if new_models != self._models:
-                self._models = new_models
-                self.app.call_from_thread(self._rebuild_model_options, "")
-        except Exception:
-            pass
+            new_models: list[str] = refresh_model_list(self._models)
+        except MODEL_FETCH_ERRORS:
+            return  # Offline: keep the cached/bundled models
+        if new_models != self._models:
+            self._models = new_models
+            self.app.call_from_thread(self._rebuild_model_options, "")
 
     def _rebuild_model_options(self, query: str) -> None:
         """Rebuild the model OptionList filtered by query."""
@@ -390,8 +358,10 @@ class ParallelAgentScreen(Screen):
             if not agent_name:
                 name_error_label.update("[red]Agent name is required[/red]")
                 return
-            if not agent_name.replace("_", "").replace("-", "").isalnum():
-                name_error_label.update("[red]Must be alphanumeric (with - or _)[/red]")
+            try:
+                names.agent_name(agent_name)
+            except ValueError as e:
+                name_error_label.update(f"[red]{escape(str(e))}[/red]")
                 return
         else:
             agent_name = selected_agent or ""
@@ -401,17 +371,12 @@ class ParallelAgentScreen(Screen):
 
         error_label.update("")
 
-        # Validate timeout
         timeout_str: str = self.query_one("#timeout-input", Input).value.strip()
-        try:
-            timeout: int = int(timeout_str) if timeout_str else 60
-            if timeout <= 0:
-                raise ValueError
-        except ValueError:
-            error_label.update("[red]Timeout must be a positive number[/red]")
+        retries_str: str = self.query_one("#retries-input", Input).value.strip()
+        if not (timeout_str or "60").isdigit() or not (retries_str or "2").isdigit():
+            error_label.update("[red]Timeout and max retries must be whole numbers[/red]")
             return
 
-        # Gather values
         description: str = self.query_one("#pa-desc-input", Input).value.strip()
         if not description:
             description = f"Parallel agent: {agent_name}"
@@ -422,69 +387,40 @@ class ParallelAgentScreen(Screen):
         elif self.query_one("#fail-retry", Checkbox).value:
             failure_behavior = "retry"
 
-        max_retries: int = 2
+        cfg: dict[str, Any] = {
+            "name": agent_name,
+            "description": description,
+            "default_model": self._default_model,
+            "timeout_minutes": int(timeout_str or "60"),
+            "failure_behavior": failure_behavior,
+            "subagent_suffix_prompt": self.query_one("#suffix-textarea", TextArea).text,
+            "summarizer_prompt": self.query_one("#summarizer-textarea", TextArea).text,
+            "summarizer_model": self.query_one("#summarizer-model-input", Input).value.strip()
+            or self._default_model,
+        }
         if failure_behavior == "retry":
-            retries_str: str = self.query_one("#retries-input", Input).value.strip()
-            try:
-                max_retries = int(retries_str) if retries_str else 2
-            except ValueError:
-                max_retries = 2
+            cfg["max_retries"] = int(retries_str or "2")
+        try:
+            yaml_content: str = render_parallel_yaml(cfg)
+        except ValueError as e:
+            error_label.update(f"[red]{escape(str(e))}[/red]")
+            return
 
-        suffix_prompt: str = self.query_one("#suffix-textarea", TextArea).text
-        summarizer_prompt: str = self.query_one("#summarizer-textarea", TextArea).text
-        summarizer_model: str = self.query_one("#summarizer-model-input", Input).value.strip()
-        if not summarizer_model:
-            summarizer_model = self._default_model
-
-        # Build YAML
-        yaml_lines: list[str] = [
-            f"name: {agent_name}",
-            f'description: "{description}"',
-            f"timeout_minutes: {timeout}",
-            f"failure_behavior: {failure_behavior}",
-        ]
-        if failure_behavior == "retry":
-            yaml_lines.append(f"max_retries: {max_retries}")
-
-        yaml_lines.append("")
-        yaml_lines.append("subagent_suffix_prompt: |")
-        for line in suffix_prompt.split("\n"):
-            yaml_lines.append(f"  {line}")
-
-        yaml_lines.append("")
-        yaml_lines.append("summarizer_prompt: |")
-        for line in summarizer_prompt.split("\n"):
-            yaml_lines.append(f"  {line}")
-
-        yaml_lines.append("")
-        yaml_lines.append(f'summarizer_model: "{summarizer_model}"')
-        yaml_lines.append("")
-
-        yaml_content: str = "\n".join(yaml_lines)
-
-        # Write files
         app: CreateParallelAgentApp = self.app
         config_dir: Path = Path(app.dpack_config["config_dir"])
-        pa_dir: Path = config_dir / "opencode" / "parallel_agents"
-        pa_dir.mkdir(parents=True, exist_ok=True)
-
-        yaml_file: Path = pa_dir / f"{agent_name}.yaml"
-        if yaml_file.exists():
+        yaml_file: Path = config_dir / "opencode" / "parallel_agents" / f"{agent_name}.yaml"
+        if yaml_file.exists() or yaml_file.is_symlink():
             error_label.update(f"[red]{agent_name}.yaml already exists[/red]")
             return
 
-        yaml_file.write_text(yaml_content)
+        fs_atomic.write_text(yaml_file, yaml_content)
         created_files: list[str] = [str(yaml_file.relative_to(config_dir))]
 
         # Create agent .md if "New agent..." was selected
         if create_new_agent:
-            agents_dir: Path = config_dir / "opencode" / "agents"
-            agents_dir.mkdir(parents=True, exist_ok=True)
-            agent_file: Path = agents_dir / f"{agent_name}.md"
-            if not agent_file.exists():
-                agent_file.write_text(
-                    WORKER_AGENT_MD.format(description=description)
-                )
+            agent_file: Path = config_dir / "opencode" / "agents" / f"{agent_name}.md"
+            if not agent_file.exists() and not agent_file.is_symlink():
+                fs_atomic.write_text(agent_file, worker_agent_md(description))
                 created_files.append(str(agent_file.relative_to(config_dir)))
 
         # Exit app with created files list
