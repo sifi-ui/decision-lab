@@ -3,6 +3,7 @@ Main Textual application for dlab connect TUI.
 """
 
 import json
+import os
 from pathlib import Path
 
 from textual.app import App, ComposeResult
@@ -16,12 +17,25 @@ from dlab.tui.widgets.log_view import LogView
 from dlab.tui.widgets.status_bar import StatusBar
 from dlab.tui.widgets.artifacts_pane import ArtifactList, FileViewer
 from dlab.tui.widgets.search_popup import SearchPopup
-from dlab.tui.log_watcher import LogWatcher
+from dlab.logs import UNPARSED, LogRecord, SessionTail, event_timestamp, iter_events
 from dlab.tui.models import SessionState, LogEvent
-from dlab.timeline import (
-    is_log_complete,
-    discover_agents,
-)
+from dlab.timeline import discover_agents
+
+
+CLIP_SEPARATOR: str = "\n\n---\n\n"
+
+
+def clip_file() -> Path:
+    """
+    Per-user file that ``y`` (yank) appends to and ``f`` (flush) empties.
+
+    Returns
+    -------
+    Path
+        ``$XDG_CACHE_HOME/dlab/clip.txt`` (default ``~/.cache/dlab/clip.txt``).
+    """
+    cache: Path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache / "dlab" / "clip.txt"
 
 
 def load_default_agent(work_dir: Path) -> str | None:
@@ -39,13 +53,15 @@ def load_default_agent(work_dir: Path) -> str | None:
         Default agent name or None if not found.
     """
     opencode_json = work_dir / ".opencode" / "opencode.json"
-    if opencode_json.exists():
-        try:
-            data = json.loads(opencode_json.read_text())
-            return data.get("default_agent")
-        except (json.JSONDecodeError, IOError):
-            pass
-    return None
+    if not opencode_json.is_file():
+        return None
+    try:
+        with open(opencode_json, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (ValueError, OSError):
+        return None
+    agent = data.get("default_agent") if isinstance(data, dict) else None
+    return agent if isinstance(agent, str) and agent else None
 
 
 def get_global_start_ts(logs_dir: Path) -> int | None:
@@ -66,26 +82,9 @@ def get_global_start_ts(logs_dir: Path) -> int | None:
     int | None
         First timestamp from main.log in milliseconds, or None if not found.
     """
-    main_log = logs_dir / "main.log"
-    if not main_log.exists():
-        return None
-
-    try:
-        with open(main_log, "r") as f:
-            for line in f:
-                line = line.strip()
-                if not line or not line.startswith("{"):
-                    continue
-                try:
-                    data = json.loads(line)
-                    ts = data.get("timestamp")
-                    if ts and isinstance(ts, int) and ts > 0:
-                        return ts
-                except json.JSONDecodeError:
-                    continue
-    except (IOError, OSError):
-        pass
-
+    for record in iter_events(logs_dir / "main.log"):
+        if record.parsed and (ts := event_timestamp(record.event)) is not None:
+            return ts
     return None
 
 
@@ -201,7 +200,7 @@ class ConnectApp(App):
         self._work_dir = work_dir
         self._logs_dir = work_dir / "_opencode_logs"
         self._state = SessionState(work_dir=work_dir)
-        self._watcher: LogWatcher | None = None
+        self._tail: SessionTail = SessionTail(self._logs_dir)
         self._selected_agent: str | None = None
         self._known_agents: set[str] = set()
         self._update_timer: Timer | None = None
@@ -239,23 +238,12 @@ class ConnectApp(App):
         if opencode_dir.exists():
             self._known_agents = discover_agents(opencode_dir)
 
-        # Check if job is running
-        main_log = self._logs_dir / "main.log"
-        self._state.is_job_running = main_log.exists() and not is_log_complete(main_log)
-
         # Get global start timestamp from main.log FIRST
         # This is the authoritative reference for all relative timestamps
         self._state.global_start_ts = get_global_start_ts(self._logs_dir)
 
-        # Start log watcher
-        self._watcher = LogWatcher(self._logs_dir)
-        self._watcher.start()
-
-        # Poll for initial events (populates queue before processing)
-        self._watcher.poll()
-
-        # Process initial events
-        self._process_pending_events()
+        # Read everything logged so far (also decides whether the job is running)
+        self._process_records(self._tail.poll())
 
         # Select first agent
         agent_selector = self.query_one("#agent-selector", AgentSelector)
@@ -270,8 +258,6 @@ class ConnectApp(App):
 
     async def on_unmount(self) -> None:
         """Cleanup on app unmount."""
-        if self._watcher:
-            self._watcher.stop()
         if self._update_timer:
             self._update_timer.stop()
 
@@ -293,62 +279,50 @@ class ConnectApp(App):
             return f"main-{self._default_agent}"
         return source
 
-    def _process_pending_events(self) -> None:
-        """Process any pending events from the watcher."""
-        if not self._watcher:
-            return
-
-        events = self._watcher.get_events()
-        for source, raw_event in events:
-            display_name = self._get_display_name(source)
-            event = LogEvent.from_raw(raw_event, display_name)
-            agent_state = self._state.get_or_create_agent(display_name)
-
-            was_added = agent_state.add_event(event)
-
-            if was_added:
-                # Only update global_start_ts with valid timestamps (not 0)
-                # raw_text and additional_output events have timestamp=0
-                if event.timestamp > 0 and (
-                    self._state.global_start_ts is None
-                    or event.timestamp < self._state.global_start_ts
-                ):
-                    self._state.global_start_ts = event.timestamp
-
-                if display_name == self._selected_agent:
-                    log_view = self.query_one("#log-view", LogView)
-                    log_view.append_event(event)
-
-        if events:
-            self._update_agent_list()
-            self._update_status_bar()
-
-    def _get_log_path(self, display_name: str) -> Path:
+    def _process_records(self, records: list[LogRecord]) -> None:
         """
-        Get the log file path for a display name.
+        Add newly delivered log records to the session state and the view.
+
+        Consecutive unparsed lines from the same source in one batch are grouped
+        into a single event. When a log file was truncated or replaced (its
+        generation grew), the agent's earlier events are dropped first.
 
         Parameters
         ----------
-        display_name : str
-            Display name of the agent.
-
-        Returns
-        -------
-        Path
-            Path to the log file.
+        records : list[LogRecord]
+            Records from ``SessionTail.poll()``.
         """
-        if display_name.startswith("main-"):
-            return self._logs_dir / "main.log"
+        last: LogEvent | None = None
+        for record in records:
+            display_name = self._get_display_name(record.source)
+            agent_state = self._state.get_or_create_agent(display_name)
+            if record.generation != agent_state.generation:
+                agent_state = self._state.reset_agent(display_name, record.generation)
+                last = None
+                if display_name == self._selected_agent:
+                    self.query_one("#log-view", LogView).set_events([], self._state.global_start_ts)
 
-        log_path = self._logs_dir / f"{display_name}.log"
-        if log_path.exists():
-            return log_path
+            if (not record.parsed and last is not None and last.event_type == UNPARSED
+                    and last.source == display_name):
+                last.description += "\n" + str(record.event.get("text", ""))
+                continue
 
-        parts = display_name.split("/")
-        if len(parts) == 2:
-            return self._logs_dir / parts[0] / f"{parts[1]}.log"
+            event = LogEvent.from_record(record, display_name)
+            agent_state.add_event(event)
+            last = event
 
-        return log_path
+            if event.timestamp > 0 and (
+                self._state.global_start_ts is None
+                or event.timestamp < self._state.global_start_ts
+            ):
+                self._state.global_start_ts = event.timestamp
+
+            if display_name == self._selected_agent:
+                self.query_one("#log-view", LogView).append_event(event)
+
+        if records:
+            self._update_agent_list()
+            self._update_status_bar()
 
     def _update_agent_list(self) -> None:
         """Update the agent selector with current state."""
@@ -362,19 +336,14 @@ class ConnectApp(App):
 
         agents = sorted(self._state.agents.keys(), key=sort_by_start_time)
 
-        running: set[str] = set()
         main_display_name = self._get_display_name("main")
+        main_state = self._state.agents.get(main_display_name)
 
-        # Check if main agent is complete — if so, all sub-agents are done
+        # Once the main agent is complete, all sub-agents are done
         # (sub-agents may lack a clean stop event if the container was killed)
-        main_log = self._get_log_path("main")
-        main_complete = main_log.exists() and is_log_complete(main_log)
-
-        if not main_complete:
-            for name in self._state.agents.keys():
-                log_path = self._get_log_path(name)
-                if log_path.exists() and not is_log_complete(log_path):
-                    running.add(name)
+        running: set[str] = set()
+        if main_state is None or not main_state.completion.complete:
+            running = {name for name, a in self._state.agents.items() if not a.completion.complete}
 
         agent_selector.update_agents(agents, running)
 
@@ -394,10 +363,7 @@ class ConnectApp(App):
         """Periodic update tick."""
         # Poll log files directly as fallback for unreliable watchdog events
         # (especially on macOS where FSEvents can miss Docker/atomic writes)
-        if self._watcher:
-            self._watcher.poll()
-
-        self._process_pending_events()
+        self._process_records(self._tail.poll())
         self._update_status_bar()
 
         # Refresh artifacts periodically (detect new files created during execution)
@@ -632,7 +598,7 @@ class ConnectApp(App):
         artifact_list.open_highlighted()
 
     def action_yank_log(self) -> None:
-        """Append selected log event content to /tmp/clip.txt."""
+        """Append the selected log event's content to the clip file (see ``clip_file``)."""
         log_view = self.query_one("#log-view", LogView)
         content = log_view.get_selected_content()
 
@@ -640,25 +606,19 @@ class ConnectApp(App):
             self.notify("No event selected (use ↑↓ to select)", timeout=2)
             return
 
-        # Append to clip file
-        clip_file = "/tmp/clip.txt"
-        with open(clip_file, "a") as f:
+        path = clip_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
             f.write(content)
-            f.write("\n\n---\n\n")  # Separator between entries
+            f.write(CLIP_SEPARATOR)
 
-        # Count entries
-        try:
-            with open(clip_file, "r") as f:
-                count = f.read().count("---")
-        except Exception:
-            count = 1
-
+        count = path.read_text(encoding="utf-8").count(CLIP_SEPARATOR)
         preview = content[:40].replace("\n", " ") + "..."
-        self.notify(f"Yanked ({count}): {preview}", timeout=2)
+        self.notify(f"Yanked ({count}) to {path}: {preview}", timeout=2)
 
     def action_flush_clip(self) -> None:
-        """Clear /tmp/clip.txt."""
-        clip_file = "/tmp/clip.txt"
-        with open(clip_file, "w") as f:
-            pass  # Empty the file
-        self.notify("Flushed /tmp/clip.txt", timeout=2)
+        """Empty the clip file."""
+        path = clip_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        self.notify(f"Flushed {path}", timeout=2)

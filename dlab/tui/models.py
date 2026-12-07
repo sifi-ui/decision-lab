@@ -8,6 +8,100 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from dlab.logs import UNPARSED, Completion, LogRecord, dig, event_timestamp, event_type
+
+
+def describe_tool(part: dict[str, Any]) -> str:
+    """
+    Describe a ``tool_use`` event's part.
+
+    Parameters
+    ----------
+    part : dict[str, Any]
+        The event's ``part`` object.
+
+    Returns
+    -------
+    str
+        Tool-specific description (see docs/log-processing.md).
+    """
+    tool: str = str(dig(part, "tool", default="unknown"))
+    state: dict[str, Any] = dig(part, "state", default={})
+    status: Any = state.get("status", "unknown")
+    inp: dict[str, Any] = dig(state, "input", default={})
+    output: Any = state.get("output", "")
+
+    def with_output(text: str) -> str:
+        return f"{text}\n--- output ---\n{output}" if output else text
+
+    if tool == "bash":
+        return with_output(f"bash: {inp.get('description', '') or inp.get('command', '')}")
+    if tool == "read":
+        return f"read: {Path(str(inp.get('filePath', ''))).name}"
+    if tool == "write":
+        content: Any = inp.get("content", "")
+        text: str = f"write: {Path(str(inp.get('filePath', ''))).name}"
+        return f"{text}\n--- content ---\n{content}" if content else text
+    if tool == "edit":
+        old: Any = inp.get("oldString", "")
+        new: Any = inp.get("newString", "")
+        text = f"edit: {Path(str(inp.get('filePath', ''))).name}"
+        return f"{text}\n-{old}\n+{new}" if old or new else text
+    if tool == "task":
+        return with_output(f"task: {inp.get('subagent_type', '')} - {inp.get('description', '')}")
+    if tool == "parallel-agents":
+        prompts: list[Any] = dig(inp, "prompts", default=[])
+        return with_output(f"parallel-agents: {inp.get('agent', '')} x{len(prompts)}")
+    text = f"{tool} ({status})"
+    if inp:
+        text += "\n--- input ---\n" + "".join(f"  {k}: {v}\n" for k, v in inp.items())
+    error: Any = state.get("error", "")
+    if error:
+        text += f"\n--- error ---\n{error}"
+    return with_output(text)
+
+
+def describe(kind: str, raw: dict[str, Any]) -> str:
+    """
+    Human-readable description of an event.
+
+    Parameters
+    ----------
+    kind : str
+        Event type as shown in the TUI (``additional_output`` and ``unparsed`` included).
+    raw : dict[str, Any]
+        The event object.
+
+    Returns
+    -------
+    str
+        Full, untruncated description.
+    """
+    part: dict[str, Any] = dig(raw, "part", default={})
+    if kind == UNPARSED:
+        return str(raw.get("text", ""))
+    if kind == "additional_output":
+        return f"[output] {json.dumps(raw, default=str)}"
+    if kind == "step_start":
+        return "Step started"
+    if kind == "step_finish":
+        return f"Step finished ({dig(part, 'reason', default='unknown')})"
+    if kind == "text":
+        return str(part.get("text", ""))
+    if kind == "error":
+        err: dict[str, Any] = dig(raw, "error", default={})
+        data: dict[str, Any] = dig(err, "data", default={})
+        text: str = f"[{err.get('name', 'Error')}]"
+        if data.get("statusCode", ""):
+            text += f" (status: {data['statusCode']})"
+        text += f"\n{data.get('message', 'Unknown error')}"
+        if data.get("responseBody", ""):
+            text += f"\n--- response ---\n{data['responseBody']}"
+        return text
+    if kind == "tool_use":
+        return describe_tool(part)
+    return ""
+
 
 @dataclass
 class LogEvent:
@@ -17,15 +111,16 @@ class LogEvent:
     Attributes
     ----------
     timestamp : int
-        Timestamp in milliseconds.
+        Timestamp in milliseconds (0 for events without one).
     dt : datetime
-        Datetime object.
+        Datetime object (``datetime.min`` for events without a timestamp).
     event_type : str
-        Event type (step_start, step_finish, text, tool_use).
+        Event type (step_start, step_finish, text, tool_use, error, unparsed,
+        additional_output).
     source : str
         Source agent/log name.
     description : str
-        Human-readable description (truncated for display).
+        Human-readable description.
     raw : dict[str, Any]
         Original raw JSON data.
     cost : float
@@ -45,260 +140,53 @@ class LogEvent:
 
     @property
     def full_description(self) -> str:
-        """
-        Get full untruncated description from raw data.
-
-        Returns
-        -------
-        str
-            Full description without any truncation.
-        """
-        if self.event_type == "step_start":
-            return "Step started"
-
-        if self.event_type == "step_finish":
-            part = self.raw.get("part", {})
-            reason = part.get("reason", "unknown")
-            return f"Step finished ({reason})"
-
-        if self.event_type == "text":
-            part = self.raw.get("part", {})
-            return part.get("text", "")
-
-        if self.event_type == "raw_text":
-            part = self.raw.get("part", {})
-            return part.get("text", "")
-
-        if self.event_type == "error":
-            error_data = self.raw.get("error", {})
-            error_name = error_data.get("name", "Error")
-            data = error_data.get("data", {})
-            message = data.get("message", "Unknown error")
-            status_code = data.get("statusCode", "")
-            response_body = data.get("responseBody", "")
-
-            description = f"[{error_name}]"
-            if status_code:
-                description += f" (status: {status_code})"
-            description += f"\n{message}"
-            if response_body:
-                description += f"\n--- response ---\n{response_body}"
-            return description
-
-        if self.event_type == "tool_use":
-            part = self.raw.get("part", {})
-            tool = part.get("tool", "unknown")
-            state = part.get("state", {})
-            status = state.get("status", "unknown")
-            input_data = state.get("input", {})
-            output = state.get("output", "")
-
-            if tool == "bash":
-                cmd = input_data.get("command", "")
-                desc = input_data.get("description", "")
-                description = f"bash: {desc or cmd}"
-                if output:
-                    description += f"\n--- output ---\n{output}"
-                return description
-
-            if tool == "read":
-                filepath = input_data.get("filePath", "")
-                return f"read: {Path(filepath).name}"
-
-            if tool == "write":
-                filepath = input_data.get("filePath", "")
-                filename = Path(filepath).name
-                content = input_data.get("content", "")
-                description = f"write: {filename}"
-                if content:
-                    description += f"\n--- content ---\n{content}"
-                return description
-
-            if tool == "edit":
-                filepath = input_data.get("filePath", "")
-                old_string = input_data.get("oldString", "")
-                new_string = input_data.get("newString", "")
-                description = f"edit: {Path(filepath).name}"
-                if old_string or new_string:
-                    description += f"\n-{old_string}\n+{new_string}"
-                return description
-
-            if tool == "task":
-                subagent = input_data.get("subagent_type", "")
-                desc = input_data.get("description", "")
-                description = f"task: {subagent} - {desc}"
-                if output:
-                    description += f"\n--- output ---\n{output}"
-                return description
-
-            if tool == "parallel-agents":
-                agent = input_data.get("agent", "")
-                prompts = input_data.get("prompts", [])
-                description = f"parallel-agents: {agent} x{len(prompts)}"
-                if output:
-                    description += f"\n--- output ---\n{output}"
-                return description
-
-            # Generic tool - show everything for debugging
-            description = f"{tool} ({status})"
-            # Show input parameters
-            if input_data:
-                description += "\n--- input ---\n"
-                for k, v in input_data.items():
-                    description += f"  {k}: {v}\n"
-            # Show error if present
-            error = state.get("error", "")
-            if error:
-                description += f"\n--- error ---\n{error}"
-            # Show output if present
-            if output:
-                description += f"\n--- output ---\n{output}"
-            return description
-
+        """Full untruncated description."""
         return self.description
 
     @classmethod
-    def from_raw(cls, raw: dict[str, Any], source: str) -> "LogEvent":
+    def from_record(cls, record: LogRecord, source: str) -> "LogEvent":
         """
-        Create LogEvent from raw JSON event data.
+        Create a LogEvent from a record delivered by ``dlab.logs``.
+
+        A JSON object without a valid ``type`` and ``timestamp`` (raw output from a
+        tool or script) becomes ``additional_output``; a line that is not a JSON
+        object stays ``unparsed``.
 
         Parameters
         ----------
-        raw : dict[str, Any]
-            Raw JSON event from log file.
+        record : LogRecord
+            Record from ``LogTail`` / ``SessionTail``.
         source : str
-            Source name for this event.
+            Display name of the source.
 
         Returns
         -------
         LogEvent
             Parsed event.
         """
-        timestamp = raw.get("timestamp")
-        # Handle None timestamp (for additional_output events)
-        if timestamp is None:
-            timestamp = 0  # Will be displayed specially
-            dt = datetime.min  # Sentinel — no real timestamp, won't affect duration
-        else:
-            dt = datetime.fromtimestamp(timestamp / 1000)
-        event_type = raw.get("type", "unknown")
-        part = raw.get("part", {})
-
-        # Build description based on event type
-        description = ""
-        cost = 0.0
-        duration_ms = None
-
-        if event_type == "additional_output":
-            # Raw JSON output from tool/script (not a proper OpenCode event)
-            raw_data = part.get("raw_data", {})
-            description = f"[output] {json.dumps(raw_data)}"
-
-        elif event_type == "raw_text":
-            # Raw text output (non-JSON lines from log)
-            description = part.get("text", "")
-
-        elif event_type == "step_start":
-            description = "Step started"
-
-        elif event_type == "step_finish":
-            reason = part.get("reason", "unknown")
-            description = f"Step finished ({reason})"
-            cost = part.get("cost", 0.0)
-
-        elif event_type == "text":
-            text = part.get("text", "")
-            description = text
-
-        elif event_type == "error":
-            error_data = raw.get("error", {})
-            error_name = error_data.get("name", "Error")
-            data = error_data.get("data", {})
-            message = data.get("message", "Unknown error")
-            status_code = data.get("statusCode", "")
-            response_body = data.get("responseBody", "")
-
-            description = f"[{error_name}]"
-            if status_code:
-                description += f" (status: {status_code})"
-            description += f"\n{message}"
-            if response_body:
-                description += f"\n--- response ---\n{response_body}"
-
-        elif event_type == "tool_use":
-            tool = part.get("tool", "unknown")
-            state = part.get("state", {})
-            status = state.get("status", "unknown")
-            input_data = state.get("input", {})
-            output = state.get("output", "")
-
-            if tool == "bash":
-                cmd = input_data.get("command", "")
-                desc = input_data.get("description", "")
-                description = f"bash: {desc or cmd}"
-                if output:
-                    description += f"\n--- output ---\n{output}"
-            elif tool == "read":
-                filepath = input_data.get("filePath", "")
-                description = f"read: {Path(filepath).name}"
-            elif tool == "write":
-                filepath = input_data.get("filePath", "")
-                filename = Path(filepath).name
-                content = input_data.get("content", "")
-                description = f"write: {filename}"
-                if content:
-                    description += f"\n--- content ---\n{content}"
-            elif tool == "edit":
-                filepath = input_data.get("filePath", "")
-                old_string = input_data.get("oldString", "")
-                new_string = input_data.get("newString", "")
-                description = f"edit: {Path(filepath).name}"
-                if old_string or new_string:
-                    description += f"\n-{old_string}\n+{new_string}"
-            elif tool == "task":
-                subagent = input_data.get("subagent_type", "")
-                desc = input_data.get("description", "")
-                description = f"task: {subagent} - {desc}"
-                if output:
-                    description += f"\n--- output ---\n{output}"
-            elif tool == "parallel-agents":
-                agent = input_data.get("agent", "")
-                prompts = input_data.get("prompts", [])
-                description = f"parallel-agents: {agent} x{len(prompts)}"
-                if output:
-                    description += f"\n--- output ---\n{output}"
-            else:
-                # Generic tool handling - show tool name, status, and any output/error
-                description = f"{tool} ({status})"
-                # Show input parameters
-                if input_data:
-                    description += "\n--- input ---\n"
-                    for k, v in input_data.items():
-                        description += f"  {k}: {v}\n"
-                # Show error if present
-                error = state.get("error", "")
-                if error:
-                    description += f"\n--- error ---\n{error}"
-                # Show output if present
-                if output:
-                    description += f"\n--- output ---\n{output}"
-
-            # Extract timing
-            time_data = state.get("time", {})
-            if time_data:
-                start = time_data.get("start")
-                end = time_data.get("end")
-                if start and end:
-                    duration_ms = end - start
-
+        raw: dict[str, Any] = record.event
+        ts: int | None = event_timestamp(raw) if record.parsed else None
+        kind: str | None = event_type(raw) if record.parsed else UNPARSED
+        if kind is None or (ts is None and kind != UNPARSED):
+            kind = "additional_output"
+            ts = None
+        cost: Any = dig(raw, "part", "cost", default=0.0) if kind == "step_finish" else 0.0
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+            cost = 0.0
+        duration_ms: int | None = None
+        if kind == "tool_use":
+            start: Any = dig(raw, "part", "state", "time", "start")
+            end: Any = dig(raw, "part", "state", "time", "end")
+            if isinstance(start, int) and isinstance(end, int) and start and end:
+                duration_ms = end - start
         return cls(
-            timestamp=timestamp,
-            dt=dt,
-            event_type=event_type,
+            timestamp=ts or 0,
+            dt=datetime.fromtimestamp(ts / 1000) if ts else datetime.min,
+            event_type=kind,
             source=source,
-            description=description,
+            description=describe(kind, raw),
             raw=raw,
-            cost=cost,
+            cost=float(cost),
             duration_ms=duration_ms,
         )
 
@@ -322,6 +210,10 @@ class AgentState:
         Start time of first event.
     end_time : datetime | None
         End time of last event.
+    generation : int
+        Generation of the log file these events came from (see ``dlab.logs.LogTail``).
+    completion : Completion
+        Whether the log shows a finished run.
     """
 
     name: str
@@ -330,40 +222,31 @@ class AgentState:
     total_cost: float = 0.0
     start_time: datetime | None = None
     end_time: datetime | None = None
+    generation: int = 0
+    completion: Completion = field(default_factory=Completion)
 
-    def add_event(self, event: LogEvent) -> bool:
+    def add_event(self, event: LogEvent) -> None:
         """
         Add event and update computed state.
 
-        Deduplicates events based on timestamp to prevent duplicates
-        from watchdog firing multiple events.
+        ``dlab.logs`` delivers each line exactly once, so there is no
+        deduplication: distinct events may share a timestamp.
 
         Parameters
         ----------
         event : LogEvent
             Event to add.
-
-        Returns
-        -------
-        bool
-            True if event was added, False if it was a duplicate.
         """
-        # Deduplicate based on timestamp (events with same timestamp are duplicates)
-        # Skip deduplication for timestamp=0 events (raw_text, additional_output)
-        if event.timestamp > 0 and any(e.timestamp == event.timestamp for e in self.events):
-            return False
-
         self.events.append(event)
         self.total_cost += event.cost
+        self.completion.feed(event.raw)
 
-        # Only update timing from events with real timestamps (not raw text / additional_output)
+        # Only update timing from events with real timestamps (not unparsed / additional_output)
         if event.timestamp > 0:
             if self.start_time is None or event.dt < self.start_time:
                 self.start_time = event.dt
             if self.end_time is None or event.dt > self.end_time:
                 self.end_time = event.dt
-
-        return True
 
 
 @dataclass
@@ -435,4 +318,23 @@ class SessionState:
         """
         if name not in self.agents:
             self.agents[name] = AgentState(name=name)
+        return self.agents[name]
+
+    def reset_agent(self, name: str, generation: int) -> AgentState:
+        """
+        Replace an agent's state after its log file was truncated or replaced.
+
+        Parameters
+        ----------
+        name : str
+            Agent name.
+        generation : int
+            Generation of the new log file.
+
+        Returns
+        -------
+        AgentState
+            Fresh agent state.
+        """
+        self.agents[name] = AgentState(name=name, generation=generation)
         return self.agents[name]
