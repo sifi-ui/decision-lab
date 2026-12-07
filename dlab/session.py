@@ -1,19 +1,55 @@
 """
 Session management for dlab work directories.
+
+A work directory's ``.state.json`` is a small state machine (golden paths G1, G2;
+spec ``golden/specs/session/Session.tla``). ``advance()`` is the only way to change
+its status: it refuses moves not in ``TRANSITIONS`` and appends every move to the
+state's ``history`` list, written atomically.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
+from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from dlab import names
+from dlab.fs_atomic import remove_owned, replace_dir, write_text
 from dlab.model_fallback import process_opencode_dir
 from dlab.parallel_tool import PARALLEL_AGENTS_SOURCE
 
 
 STATE_FILE: str = ".state.json"
+LOGS_DIR: str = "_opencode_logs"
+
+
+class Status(str, Enum):
+    """Status of a session work directory, as stored in ``.state.json``."""
+
+    CREATED = "created"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+# The transition relation; must equal the one TLC derives from Session.tla.
+TRANSITIONS: frozenset[tuple[str, str]] = frozenset({
+    (Status.CREATED.value, Status.RUNNING.value),
+    (Status.CREATED.value, Status.FAILED.value),
+    (Status.CREATED.value, Status.INTERRUPTED.value),
+    (Status.RUNNING.value, Status.COMPLETED.value),
+    (Status.RUNNING.value, Status.FAILED.value),
+    (Status.RUNNING.value, Status.INTERRUPTED.value),
+    (Status.FAILED.value, Status.RUNNING.value),
+    (Status.INTERRUPTED.value, Status.RUNNING.value),
+})
+# Statuses from which --continue-dir may start a new run.
+RESUMABLE: frozenset[str] = frozenset({Status.CREATED.value, Status.FAILED.value, Status.INTERRUPTED.value})
 
 
 def _session_dir_prefix(dpack_name: str) -> str:
@@ -131,7 +167,12 @@ def copy_opencode_config(config_dir: str, work_dir: str) -> None:
         raise ValueError(f"opencode directory not found in: {config_dir}")
 
     opencode_dest: Path = Path(work_dir) / ".opencode"
-    shutil.copytree(opencode_src, opencode_dest)
+    replace_dir(opencode_dest, lambda tmp: _copy_tree_into(opencode_src, tmp))
+
+
+def _copy_tree_into(src: Path, dest: Path) -> None:
+    """Copy the contents of ``src`` into the existing directory ``dest``."""
+    shutil.copytree(src, dest, dirs_exist_ok=True)
 
 
 def copy_hook_scripts(config: dict[str, Any], work_dir: str) -> None:
@@ -140,6 +181,8 @@ def copy_hook_scripts(config: dict[str, Any], work_dir: str) -> None:
 
     Copies pre-run and post-run scripts referenced in config hooks
     to a _hooks/ directory in the work dir, preserving execute permissions.
+    An existing _hooks/ is replaced atomically (on resume the scripts are
+    refreshed from the decision-pack).
 
     Parameters
     ----------
@@ -156,14 +199,19 @@ def copy_hook_scripts(config: dict[str, Any], work_dir: str) -> None:
     if not all_scripts:
         return
 
-    hooks_dest: Path = work_path / "_hooks"
-    hooks_dest.mkdir(exist_ok=True)
-
+    sources: list[Path] = []
     for script_name in all_scripts:
-        src: Path = config_dir / script_name
-        if not src.exists():
-            raise ValueError(f"Hook script not found: {script_name}")
-        shutil.copy2(src, hooks_dest / src.name)
+        src: Path = config_dir / names.hook_script(script_name)
+        if not src.is_file():
+            raise ValueError(f"Hook script not found: {script_name}. "
+                             f"Fix: add {script_name} to {config_dir} or remove it from hooks in config.yaml.")
+        sources.append(src)
+
+    def _fill(tmp: Path) -> None:
+        for src in sources:
+            shutil.copy2(src, tmp / src.name)
+
+    replace_dir(work_path / "_hooks", _fill)
 
 
 def setup_opencode_config(
@@ -232,51 +280,183 @@ def setup_opencode_config(
     return messages
 
 
-def save_state(work_dir: str, state: dict[str, Any]) -> None:
+def _now() -> str:
+    """Current UTC time as an ISO-8601 string."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def save_state(work_dir: str | Path, state: dict[str, Any]) -> None:
     """
-    Save session state to .state.json in work directory.
+    Save session state to .state.json in work directory, atomically.
 
     Parameters
     ----------
-    work_dir : str
+    work_dir : str | Path
         Path to the work directory.
     state : dict[str, Any]
         Session state to persist.
     """
-    state_path: Path = Path(work_dir) / STATE_FILE
-    with open(state_path, "w") as f:
-        json.dump(state, f, indent=2)
+    write_text(Path(work_dir) / STATE_FILE, json.dumps(state, indent=2) + "\n")
 
 
-def load_state(work_dir: str) -> dict[str, Any]:
+def load_state(work_dir: str | Path) -> dict[str, Any]:
     """
-    Load session state from work directory.
+    Load and check session state from a work directory.
+
+    A state file written before ``history`` existed gets a one-entry history
+    holding its current status.
 
     Parameters
     ----------
-    work_dir : str
+    work_dir : str | Path
         Path to the work directory.
 
     Returns
     -------
     dict[str, Any]
-        Session state.
+        Session state with ``status`` and ``history``.
 
     Raises
     ------
     ValueError
-        If .state.json does not exist or is invalid.
+        If .state.json is missing, not JSON, or has an unknown status.
     """
     state_path: Path = Path(work_dir) / STATE_FILE
-    if not state_path.exists():
-        raise ValueError(f"No .state.json found in: {work_dir}")
-
+    if not state_path.is_file():
+        raise ValueError(f"No {STATE_FILE} found in: {work_dir}. "
+                         f"Fix: pass a work directory created by dlab.")
     try:
-        with open(state_path, "r") as f:
-            state: dict[str, Any] = json.load(f)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON in .state.json: {e}")
+        state: Any = json.loads(state_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise ValueError(f"Invalid JSON in {state_path}: {e}. "
+                         f"Fix: restore the file or start a new session.") from e
+    if not isinstance(state, dict):
+        raise ValueError(f"{state_path} does not hold a JSON object. "
+                         f"Fix: restore the file or start a new session.")
+    status: Any = state.get("status")
+    if status not in {s.value for s in Status}:
+        raise ValueError(f"{state_path} has unknown status {status!r}. "
+                         f"Fix: restore the file or start a new session.")
+    history: Any = state.get("history")
+    if not isinstance(history, list) or not history:
+        state["history"] = [{"status": status}]
+    return state
 
+
+def advance(work_dir: str | Path, new_status: str, fields: dict[str, Any] | None = None) -> dict[str, Any]:
+    """
+    Move a session to ``new_status``, recording the move in ``history``.
+
+    Parameters
+    ----------
+    work_dir : str | Path
+        Path to the work directory.
+    new_status : str
+        Target status (a ``Status`` value).
+    fields : dict[str, Any] | None
+        Extra state fields to set with this move (e.g. ``pid``, ``exit_code``).
+
+    Returns
+    -------
+    dict[str, Any]
+        The new state, as written.
+
+    Raises
+    ------
+    ValueError
+        If the move is not in ``TRANSITIONS``.
+    """
+    state: dict[str, Any] = load_state(work_dir)
+    old: str = state["status"]
+    new: str = Status(new_status).value
+    if (old, new) not in TRANSITIONS:
+        allowed: list[str] = sorted(b for a, b in TRANSITIONS if a == old)
+        raise ValueError(f"Session in {work_dir} cannot move from {old!r} to {new!r} "
+                         f"(allowed: {allowed or 'none, it is final'}). "
+                         f"Fix: start a new session instead of reusing this directory.")
+    state.update(fields or {})
+    state["status"] = new
+    state["history"].append({"status": new, "at": _now()})
+    save_state(work_dir, state)
+    return state
+
+
+def _pid_alive(pid: Any) -> bool:
+    """True if ``pid`` is a running process other than this one."""
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def validate_resume(continue_dir: str, dpack_name: str) -> dict[str, Any]:
+    """
+    Check that a work directory can be resumed, without changing anything.
+
+    Parameters
+    ----------
+    continue_dir : str
+        The --continue-dir argument.
+    dpack_name : str
+        Name of the decision-pack being run.
+
+    Returns
+    -------
+    dict[str, Any]
+        The session state (see ``load_state``).
+
+    Raises
+    ------
+    ValueError
+        If the directory is missing, not a dlab session, belongs to another
+        decision-pack, is completed, or is in use by a live process.
+    """
+    if "\x00" in continue_dir:
+        raise ValueError("Continue directory contains a NUL byte. Fix: pass a real directory path.")
+    path: Path = Path(continue_dir)
+    if not path.is_dir():
+        raise ValueError(f"Continue directory not found: {continue_dir}. "
+                         f"Fix: pass an existing dlab work directory.")
+    if not (path / LOGS_DIR).is_dir():
+        raise ValueError(f"{continue_dir} is not a dlab work directory (no {LOGS_DIR}/). "
+                         f"Fix: pass a work directory created by dlab.")
+    state: dict[str, Any] = load_state(path)
+    owner: Any = state.get("dpack_name")
+    if owner != dpack_name:
+        raise ValueError(f"{continue_dir} belongs to decision-pack {owner!r}, not {dpack_name!r}. "
+                         f"Fix: resume it with --dpack pointing at {owner!r}.")
+    status: str = state["status"]
+    if status == Status.COMPLETED.value:
+        raise ValueError(f"Session in {continue_dir} is already completed. "
+                         f"Fix: start a new session with --data (and --work-dir to pick its location).")
+    if status == Status.RUNNING.value and _pid_alive(state.get("pid")):
+        raise ValueError(f"Session in {continue_dir} is still running (pid {state['pid']}). "
+                         f"Fix: wait for it to finish or stop that process, then resume.")
+    return state
+
+
+def recover_if_crashed(work_dir: str | Path) -> dict[str, Any]:
+    """
+    Mark a session left ``running`` by a dead process as ``interrupted``.
+
+    Parameters
+    ----------
+    work_dir : str | Path
+        Path to the work directory (already checked by ``validate_resume``).
+
+    Returns
+    -------
+    dict[str, Any]
+        The current state.
+    """
+    state: dict[str, Any] = load_state(work_dir)
+    if state["status"] == Status.RUNNING.value and not _pid_alive(state.get("pid")):
+        state = advance(work_dir, Status.INTERRUPTED.value, {"recovered": True})
     return state
 
 
@@ -324,7 +504,7 @@ def create_session(
         base_dir = "."
 
     if work_dir is None:
-        dpack_name: str = config.get("name", "analysis")
+        dpack_name: str = names.dpack_name(config.get("name", "analysis"))
         prefix: str = _session_dir_prefix(dpack_name)
         seq: int = get_next_sequence_number(base_dir, dpack_name)
         work_dir = str(Path(base_dir) / f"{prefix}{seq:03d}")
@@ -335,7 +515,7 @@ def create_session(
 
     work_path.mkdir(parents=True)
     try:
-        (work_path / "_opencode_logs").mkdir()
+        (work_path / LOGS_DIR).mkdir()
 
         # Initialize git repo so OpenCode treats this as a project root.
         # This prevents config traversal to parent directories.
@@ -362,10 +542,10 @@ def create_session(
             no_sandboxing,
         )
         copy_hook_scripts(config, str(work_path))
-    except Exception:
+    except BaseException:
         # Clean up the work dir we just created so the user can retry
         # without hitting "already exists"
-        shutil.rmtree(work_path, ignore_errors=True)
+        remove_owned(work_path, work_path.parent)
         raise
 
     data_dir_str: str = ""
@@ -380,7 +560,8 @@ def create_session(
         "config_dir": config["config_dir"],
         "dpack_name": config["name"],
         "data_dir": data_dir_str,
-        "status": "created",
+        "status": Status.CREATED.value,
+        "history": [{"status": Status.CREATED.value, "at": _now()}],
         "model_fallback_messages": fallback_messages,
     }
 

@@ -8,6 +8,8 @@ import subprocess
 import sys
 import threading
 import time as _time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,11 +20,8 @@ from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.text import Text
 
+from dlab import envfile, names
 from dlab.config import load_dpack_config
-from dlab.model_fallback import preflight_check
-
-# Note: Console must be created per-call (not module-level) so pytest capsys
-# can capture output. Use _make_console() in command functions.
 from dlab.docker import (
     build_image,
     count_dangling_images,
@@ -32,7 +31,31 @@ from dlab.docker import (
     start_container,
     stop_container,
 )
-from dlab.session import copy_hook_scripts, create_session, setup_opencode_config
+from dlab.hooks import run_hooks
+from dlab.local import (
+    build_local_env,
+    build_local_prompt,
+    copy_docker_dir,
+    is_docker_available,
+    run_opencode_local,
+)
+from dlab.model_fallback import preflight_check
+from dlab.session import (
+    LOGS_DIR,
+    Status,
+    advance,
+    copy_hook_scripts,
+    create_session,
+    load_state,
+    recover_if_crashed,
+    save_state,
+    setup_opencode_config,
+    validate_resume,
+)
+
+# Note: Console must be created per-call (not module-level) so pytest capsys
+# can capture output. Use _make_console() in command functions.
+INDENT: str = "      "  # 6-space indent for content under phase labels
 
 
 def _make_console() -> Console:
@@ -106,16 +129,358 @@ def _run_with_log_spinner(
         ticker = threading.Thread(target=_tick, daemon=True)
         ticker.start()
 
-        result = run_fn()
-        running = False
+        try:
+            result = run_fn()
+        finally:
+            running = False
 
     return result
 
 
 
+def _fail(message: str) -> int:
+    """Print an error to stderr and return exit code 1."""
+    print(f"Error: {message}", file=sys.stderr)
+    return 1
+
+
+def _read_inputs(args: argparse.Namespace, config: dict[str, Any]) -> tuple[str, str]:
+    """
+    Validate every user input of a run before anything is created or changed.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed command-line arguments (``env_file`` already defaulted).
+    config : dict[str, Any]
+        Loaded decision-pack configuration.
+
+    Returns
+    -------
+    tuple[str, str]
+        ``(prompt, model)``.
+
+    Raises
+    ------
+    ValueError
+        On any invalid input; the message ends with ``Fix:``.
+    """
+    continue_mode: bool = bool(args.continue_dir)
+    if continue_mode:
+        if args.data:
+            raise ValueError("Cannot use --data with --continue-dir. "
+                             "Fix: drop --data; the work directory already holds its data.")
+    else:
+        if config.get("requires_data", True) and not args.data:
+            raise ValueError("--data is required (or use --continue-dir to resume). "
+                             "Fix: pass --data <file or directory>.")
+        for data_path in args.data or []:
+            if not Path(data_path).exists():
+                raise ValueError(f"Data path does not exist: {data_path}. Fix: pass an existing file or directory.")
+
+    if config.get("requires_prompt", True) and not args.prompt and not args.prompt_file:
+        raise ValueError("--prompt or --prompt-file is required. Fix: pass one of them.")
+    if args.prompt and args.prompt_file:
+        raise ValueError("Cannot specify both --prompt and --prompt-file. Fix: pass only one.")
+
+    prompt: str = args.prompt or ""
+    if args.prompt_file:
+        prompt_path: Path = Path(args.prompt_file)
+        if not prompt_path.is_file():
+            raise ValueError(f"Prompt file not found: {args.prompt_file}. Fix: pass an existing file.")
+        prompt = prompt_path.read_text(encoding="utf-8")
+    if "\x00" in prompt:
+        raise ValueError("Prompt contains a NUL byte, which cannot be passed to a process. "
+                         "Fix: remove it from the prompt.")
+
+    model: str = names.model_id(args.model or config["default_model"])
+
+    if args.env_file:
+        if not Path(args.env_file).is_file():
+            raise ValueError(f"Environment file not found: {args.env_file}. Fix: pass an existing .env file.")
+        envfile.load(args.env_file)
+
+    if continue_mode:
+        validate_resume(args.continue_dir, config["name"])
+        if args.work_dir and Path(args.work_dir).exists():
+            raise ValueError(f"Work directory already exists: {args.work_dir}. "
+                             f"Fix: choose a new --work-dir to copy the session into, or drop it to resume in place.")
+
+    if not getattr(args, "no_sandboxing", False):
+        target: str | None = args.work_dir or args.continue_dir
+        if target:
+            names.container_name(Path(target).resolve().name)
+    return prompt, model
+
+
+def _prepare_resume(args: argparse.Namespace, config: dict[str, Any], model: str) -> str | None:
+    """
+    Prepare a validated --continue-dir for another run.
+
+    Copies it to --work-dir if given (otherwise asks for confirmation), marks
+    a crashed run as interrupted, and refreshes ``.opencode/`` and ``_hooks/``
+    from the decision-pack. State and logs are kept.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed command-line arguments.
+    config : dict[str, Any]
+        Loaded decision-pack configuration.
+    model : str
+        Orchestrator model.
+
+    Returns
+    -------
+    str | None
+        The work directory to run in, or None if the user declined.
+    """
+    continue_dir: Path = Path(args.continue_dir).resolve()
+    if args.work_dir:
+        work_path: Path = Path(args.work_dir).resolve()
+        shutil.copytree(continue_dir, work_path, symlinks=True)
+        state: dict[str, Any] = load_state(work_path)
+        state["work_dir"] = str(work_path)
+        save_state(work_path, state)
+        print(f"Copied {continue_dir} to {work_path}")
+    else:
+        work_path = continue_dir
+        print(f"Will continue session in: {work_path}")
+        try:
+            confirm: str = input("Continue? [y/N]: ").strip().lower()
+        except EOFError:
+            confirm = ""
+        if confirm != "y":
+            print("Aborted.")
+            return None
+
+    recover_if_crashed(work_path)
+    # Agent prompts and hooks may have changed in the decision-pack: refresh them atomically.
+    setup_opencode_config(config["config_dir"], str(work_path), model, args.env_file,
+                          getattr(args, "no_sandboxing", False))
+    copy_hook_scripts(config, str(work_path))
+    return str(work_path)
+
+
+def _settle(work_dir: str, exit_code: int, interrupted: bool) -> None:
+    """
+    Record how a run ended in the session state.
+
+    Parameters
+    ----------
+    work_dir : str
+        Session work directory.
+    exit_code : int
+        Exit code of the run.
+    interrupted : bool
+        True if the run was stopped by SIGINT/SIGTERM.
+    """
+    status: str = load_state(work_dir)["status"]
+    if status not in (Status.CREATED.value, Status.RUNNING.value):
+        return
+    if interrupted:
+        target: str = Status.INTERRUPTED.value
+    elif exit_code == 0 and status == Status.RUNNING.value:
+        target = Status.COMPLETED.value
+    else:
+        target = Status.FAILED.value
+    advance(work_dir, target, {"exit_code": exit_code, "pid": None})
+
+
+def _start(work_dir: str) -> None:
+    """Mark the session running in this process."""
+    advance(work_dir, Status.RUNNING.value, {"pid": os.getpid()})
+
+
+@contextmanager
+def _signals_interrupt() -> Iterator[None]:
+    """Turn SIGTERM (and SIGINT) into KeyboardInterrupt so cleanup and state updates run."""
+    def handler(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    original_int = signal.signal(signal.SIGINT, handler)
+    original_term = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, original_int)
+        signal.signal(signal.SIGTERM, original_term)
+
+
+def _monitor_hint(console: Console, work_dir: str) -> None:
+    """Print the panel telling the user how to watch the run."""
+    hint_text: Text = Text()
+    hint_text.append("dlab connect ", style="bold")
+    hint_text.append(work_dir, style="dim")
+    hint_text.append("\n  Live-monitor the run\n\n")
+    hint_text.append("dlab timeline ", style="bold")
+    hint_text.append(work_dir, style="dim")
+    hint_text.append("\n  View execution timeline after the run")
+    panel: Panel = Panel(hint_text, title="[dim]Monitoring[/dim]", border_style="dim", expand=False, padding=(0, 1))
+    console.print(Padding(panel, (0, 0, 0, 6)))
+
+
+def _run_local(
+    args: argparse.Namespace,
+    config: dict[str, Any],
+    work_dir: str,
+    prompt: str,
+    model: str,
+    console: Console,
+    next_step: Callable[[str], str],
+) -> int:
+    """
+    Run opencode on the host (--no-sandboxing).
+
+    Returns
+    -------
+    int
+        opencode's exit code.
+    """
+    console.print(next_step("Setting up local environment"))
+    copy_docker_dir(config["config_dir"], work_dir)
+    console.print(f"{INDENT}[dim]Copied docker/ to _docker/[/dim]")
+    local_env: dict[str, str] = build_local_env(env_file=args.env_file)
+    local_prompt: str = build_local_prompt(prompt, config)
+    console.print(f"{INDENT}[green]Ready[/green]")
+
+    console.print(next_step("Running agent ..."))
+    _monitor_hint(console, work_dir)
+    _start(work_dir)
+    exit_code, _, stderr = _run_with_log_spinner(
+        console, INDENT, Path(work_dir) / LOGS_DIR,
+        lambda: run_opencode_local(work_dir, local_prompt, model, local_env),
+    )
+    if stderr:
+        console.print(f"{INDENT}[red]{stderr}[/red]", highlight=False)
+    return exit_code
+
+
+def _build_image_with_spinner(config: dict[str, Any], image_name: str, console: Console) -> None:
+    """Build the decision-pack image, showing a spinner with the build line count."""
+    build_line_count: int = 0
+    build_spinner: Spinner = Spinner("dots", style="dim")
+    build_running: bool = True
+
+    def _build_renderable() -> Text:
+        text = Text(INDENT)
+        text.append_text(build_spinner.render(_time.time()))
+        text.append(f" » {build_line_count} ", style="dim")
+        text.append("msgs", style="#555555")
+        return text
+
+    with Live(_build_renderable(), console=console, refresh_per_second=10, transient=True) as build_live:
+        def _build_tick() -> None:
+            while build_running:
+                build_live.update(_build_renderable())
+                _time.sleep(0.1)
+
+        threading.Thread(target=_build_tick, daemon=True).start()
+
+        def _on_build_output(line: str) -> None:
+            nonlocal build_line_count
+            build_line_count += 1
+
+        try:
+            build_image(config["config_dir"], image_name, config["opencode_version"], on_output=_on_build_output)
+        finally:
+            build_running = False
+
+
+def _run_docker(
+    args: argparse.Namespace,
+    config: dict[str, Any],
+    work_dir: str,
+    prompt: str,
+    model: str,
+    console: Console,
+    next_step: Callable[[str], str],
+) -> int:
+    """
+    Run opencode in the decision-pack's container, with pre-run and post-run hooks.
+
+    Returns
+    -------
+    int
+        Exit code: a failing pre-run hook's, else opencode's.
+    """
+    image_name: str = config["docker_image_name"]
+    container_name: str = names.container_name(Path(work_dir).name)
+    hooks: dict[str, list[str]] = config["hooks"]
+
+    if getattr(args, "rebuild", False):
+        should_rebuild, rebuild_reason = True, "--rebuild flag passed"
+    else:
+        should_rebuild, rebuild_reason = needs_rebuild(config["config_dir"], image_name, config["opencode_version"])
+
+    console.print(next_step("Setting up environment"))
+    if should_rebuild:
+        console.print(f"{INDENT}[yellow]Building image:[/yellow] {image_name}")
+        console.print(f"{INDENT}[dim]Reason: {rebuild_reason}[/dim]")
+        console.print(f"{INDENT}[dim]opencode version: {config['opencode_version']}[/dim]")
+        try:
+            _build_image_with_spinner(config, image_name, console)
+        except ValueError as e:
+            console.print(f"{INDENT}[bold red]Error:[/bold red] {e}", highlight=False)
+            return 1
+        console.print(f"{INDENT}[green]Image built.[/green]")
+    else:
+        console.print(f"{INDENT}[dim]Image:[/dim] {image_name} [dim](cached)[/dim]")
+
+    dangling: int = count_dangling_images()
+    if dangling > 0:
+        console.print(f"{INDENT}[yellow]Warning:[/yellow] {dangling} dangling Docker image(s) using disk space")
+        console.print(f"{INDENT}[dim]Clean up with: docker image prune -f[/dim]")
+
+    # Forward all DLAB_* env vars from host to container
+    extra_env: dict[str, str] = {key: value for key, value in os.environ.items() if key.startswith("DLAB_")}
+    for key, value in extra_env.items():
+        console.print(f"{INDENT}[dim]{key}={value}[/dim]")
+
+    try:
+        start_container(image_name, work_dir, container_name, env_file=args.env_file, extra_env=extra_env)
+    except ValueError as e:
+        console.print(f"{INDENT}[bold red]Error:[/bold red] {e}", highlight=False)
+        return 1
+    console.print(f"{INDENT}[green]Container started:[/green] {container_name}")
+
+    exit_code: int = 1
+    try:
+        _start(work_dir)
+        if hooks["pre-run"]:
+            console.print(next_step("Pre-run hooks"))
+            exit_code = run_hooks(container_name, hooks["pre-run"], "pre-run", console, INDENT)
+            if exit_code != 0:
+                return exit_code
+
+        console.print(next_step("Running agent ..."))
+        _monitor_hint(console, work_dir)
+        exit_code, _, stderr = _run_with_log_spinner(
+            console, INDENT, Path(work_dir) / LOGS_DIR,
+            lambda: run_opencode(container_name, prompt, model, Path(work_dir) / LOGS_DIR),
+        )
+        if stderr:
+            console.print(f"{INDENT}[red]{stderr}[/red]", highlight=False)
+
+        if hooks["post-run"]:
+            console.print(next_step("Post-run hooks"))
+            run_hooks(container_name, hooks["post-run"], "post-run", console, INDENT)
+        return exit_code
+    finally:
+        console.print(next_step("Cleanup"))
+        # Fix file ownership before stopping (container runs as root)
+        exec_command(container_name, ["chown", "-R", f"{os.getuid()}:{os.getgid()}", "/workspace", "/_opencode_logs"])
+        console.print(f"{INDENT}[dim]Stopping container...[/dim]")
+        stop_container(container_name)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     """
-    Handle run mode - create session and start agent.
+    Handle run mode: create (or resume) a session and run the agent.
+
+    Every input is validated before anything is created or changed; Docker is
+    checked only after that. The session's ``.state.json`` records each status
+    change (see ``dlab.session.TRANSITIONS``).
 
     Parameters
     ----------
@@ -125,447 +490,129 @@ def cmd_run(args: argparse.Namespace) -> int:
     Returns
     -------
     int
-        Exit code (0 for success, non-zero for failure).
+        Exit code (0 for success, 130 if interrupted, non-zero for failure).
     """
     if not args.dpack:
-        print("Error: --dpack is required for run mode", file=sys.stderr)
-        return 1
+        return _fail("--dpack is required for run mode. Fix: pass --dpack <decision-pack directory>.")
 
-    # Load config early so we can check requires_data
     try:
         config: dict[str, Any] = load_dpack_config(args.dpack)
     except ValueError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-
-    # Resolve execution mode: Docker vs local
-    no_sandboxing: bool = getattr(args, "no_sandboxing", False)
-    if not no_sandboxing:
-        from dlab.local import is_docker_available
-        if not is_docker_available():
-            err: Console = Console(stderr=True, highlight=False)
-            err.print(
-                "Oops, couldn't find a running Docker daemon. "
-                "decision-lab attempts to use Docker for sandboxing "
-                "and locked environments by default.\n"
-            )
-            err.print(
-                "To run locally without sandboxing, add the "
-                "[cyan]--no-sandboxing[/cyan] flag to the command.\n"
-            )
-            err.print(
-                "[yellow]Warning: without sandboxing, decision-lab "
-                "will potentially have access to your whole system. "
-                "Please be aware of the risk.[/yellow]"
-            )
-            return 1
+        return _fail(str(e))
 
     # Auto-default --env-file to decision-pack .env if present
     if not args.env_file:
-        dpack_env: Path = Path(args.dpack).resolve() / ".env"
-        if dpack_env.exists():
+        dpack_env: Path = Path(config["config_dir"]) / ".env"
+        if dpack_env.is_file():
             args.env_file = str(dpack_env)
-
     env_file_missing: bool = not args.env_file
-
-    # Check for continue mode vs new session mode
+    no_sandboxing: bool = getattr(args, "no_sandboxing", False)
     continue_mode: bool = bool(args.continue_dir)
-    requires_data: bool = config.get("requires_data", True)
-    requires_prompt: bool = config.get("requires_prompt", True)
 
-    if continue_mode:
-        if args.data:
-            print("Error: Cannot use --data with --continue-dir", file=sys.stderr)
-            return 1
-    else:
-        if requires_data and not args.data:
-            print("Error: --data is required (or use --continue-dir to resume)", file=sys.stderr)
-            return 1
-        if args.data:
-            for data_path in args.data:
-                if not Path(data_path).exists():
-                    print(f"Error: Data path does not exist: {data_path}", file=sys.stderr)
-                    return 1
-
-    if requires_prompt and not args.prompt and not args.prompt_file:
-        print("Error: --prompt or --prompt-file is required", file=sys.stderr)
-        return 1
-
-    if args.prompt and args.prompt_file:
-        print("Error: Cannot specify both --prompt and --prompt-file", file=sys.stderr)
-        return 1
-
-    prompt: str = ""
-    if args.prompt_file:
-        prompt_path: Path = Path(args.prompt_file)
-        if not prompt_path.exists():
-            print(f"Error: Prompt file not found: {args.prompt_file}", file=sys.stderr)
-            return 1
-        prompt = prompt_path.read_text()
-    elif args.prompt:
-        prompt = args.prompt
+    try:
+        prompt, model = _read_inputs(args, config)
+        pf_errors, pf_warnings = preflight_check(model, config["config_dir"], args.env_file, no_sandboxing)
+    except ValueError as e:
+        return _fail(str(e))
 
     console: Console = _make_console()
-
-    model: str = args.model if args.model else config["default_model"]
-    fallback_msgs: list[str] = []
-
-    # Pre-flight model validation (before any session/Docker work)
-    pf_errors, pf_warnings = preflight_check(
-        model, config["config_dir"], args.env_file, no_sandboxing,
-    )
     if pf_errors:
-        for err in pf_errors:
-            console.print(f"[red]Error:[/red] {err}")
+        for message in pf_errors:
+            console.print(f"[red]Error:[/red] {message}")
         return 1
-    if pf_warnings:
-        for warn in pf_warnings:
-            console.print(f"[yellow]Model fallback:[/yellow] {warn}")
+    for warn in pf_warnings:
+        console.print(f"[yellow]Model fallback:[/yellow] {warn}")
+
+    # Execution backend checks come after input validation.
+    if no_sandboxing:
+        if shutil.which("opencode") is None:
+            console.print("[bold red]Error:[/bold red] opencode is not installed.")
+            console.print("Install with: [bold]curl -fsSL https://opencode.ai/install | bash[/bold]")
+            console.print("See: [dim]https://opencode.ai[/dim]")
+            return 1
+    elif not is_docker_available():
+        err: Console = Console(stderr=True, highlight=False)
+        err.print(
+            "Oops, couldn't find a running Docker daemon. "
+            "decision-lab attempts to use Docker for sandboxing "
+            "and locked environments by default.\n"
+        )
+        err.print("To run locally without sandboxing, add the [cyan]--no-sandboxing[/cyan] flag to the command.\n")
+        err.print(
+            "[yellow]Warning: without sandboxing, decision-lab "
+            "will potentially have access to your whole system. "
+            "Please be aware of the risk.[/yellow]"
+        )
+        return 1
 
     if continue_mode:
-        continue_dir = Path(args.continue_dir).resolve()
-        if not continue_dir.exists():
-            raise ValueError(f"Continue directory not found: {args.continue_dir}")
-
-        if args.work_dir:
-            # Copy continue-dir to work-dir, then continue from there
-            work_path = Path(args.work_dir).resolve()
-            if work_path.exists():
-                raise ValueError(f"Work directory already exists: {args.work_dir}")
-            shutil.copytree(continue_dir, work_path)
-            work_dir = str(work_path)
-            print(f"Copied {continue_dir} to {work_dir}")
-        else:
-            # Continue in place - ask for confirmation
-            work_dir = str(continue_dir)
-            print(f"Will continue session in: {work_dir}")
-            confirm = input("Continue? [y/N]: ").strip().lower()
-            if confirm != "y":
-                print("Aborted.")
-                return 0
-
-        # Overwrite .opencode with latest from decision-pack (agent prompts may have changed)
-        opencode_dir = Path(work_dir) / ".opencode"
-        if opencode_dir.exists():
-            if no_sandboxing:
-                # Local mode: files are user-owned
-                shutil.rmtree(opencode_dir)
-            else:
-                # Docker mode: files may be root-owned (e.g. node_modules/)
-                subprocess.run(
-                    ["sudo", "rm", "-rf", str(opencode_dir)],
-                    check=True,
-                )
-        fallback_msgs: list[str] = setup_opencode_config(
-            config["config_dir"], work_dir, model, args.env_file,
-            no_sandboxing,
-        )
-
-        # Refresh hook scripts from decision-pack
-        hooks_dest: Path = Path(work_dir) / "_hooks"
-        if hooks_dest.exists():
-            shutil.rmtree(hooks_dest)
-        copy_hook_scripts(config, work_dir)
+        try:
+            resumed: str | None = _prepare_resume(args, config, model)
+        except (ValueError, OSError) as e:
+            return _fail(str(e))
+        if resumed is None:
+            return 0
+        work_dir: str = resumed
     else:
         try:
             state: dict[str, Any] = create_session(
-                config,
-                args.data,
-                work_dir=args.work_dir,
-                orchestrator_model=model,
-                env_file=args.env_file,
-                no_sandboxing=no_sandboxing,
+                config, args.data, work_dir=args.work_dir, orchestrator_model=model,
+                env_file=args.env_file, no_sandboxing=no_sandboxing,
             )
         except ValueError as e:
             err_msg: str = str(e)
             if "already exists" in err_msg:
-                # Extract the path from the error message
-                work_path_str: str = err_msg.split(": ", 1)[-1] if ": " in err_msg else str(args.work_dir or "")
+                work_path_str: str = str(args.work_dir or "")
                 console.print(
                     f"Oops, work directory [bold]{work_path_str}[/bold] already exists.\n"
-                    f"You can remove it with: [cyan]rm -rf {work_path_str}[/cyan]"
+                    f"Fix: choose another --work-dir, or remove it with: [cyan]rm -rf {work_path_str}[/cyan]",
+                    soft_wrap=True,
                 )
             else:
                 print(f"Error: {e}", file=sys.stderr)
             return 1
         work_dir = state["work_dir"]
-        fallback_msgs = state.get("model_fallback_messages", [])
-    image_name: str = config["docker_image_name"]
-    container_name: str = Path(work_dir).name  # Use session dir basename
 
     # --- Header ---
-    I: str = "      "  # 6-space indent for content under phase labels
-    if no_sandboxing:
-        console.print(f"[bold]dlab[/bold] [dim]·[/dim] {config['name']} [dim]·[/dim] {model} [dim]·[/dim] [yellow]no sandboxing[/yellow]")
-    else:
-        console.print(f"[bold]dlab[/bold] [dim]·[/dim] {config['name']} [dim]·[/dim] {model}")
-    if continue_mode:
-        console.print(f"[dim]Continuing:[/dim] {work_dir}")
-    else:
-        console.print(f"[dim]Session:[/dim]    {work_dir}")
+    mode_note: str = " [dim]·[/dim] [yellow]no sandboxing[/yellow]" if no_sandboxing else ""
+    console.print(f"[bold]dlab[/bold] [dim]·[/dim] {config['name']} [dim]·[/dim] {model}{mode_note}")
+    console.print(f"[dim]Continuing:[/dim] {work_dir}" if continue_mode else f"[dim]Session:[/dim]    {work_dir}")
     if env_file_missing:
-        console.print(f"{I}[yellow]Warning:[/yellow] No --env-file provided and no .env found in decision-pack.")
-        console.print(f"{I}[yellow]         The agent may fail if it needs API keys.[/yellow]")
+        console.print(f"{INDENT}[yellow]Warning:[/yellow] No --env-file provided and no .env found in decision-pack.")
+        console.print(f"{INDENT}[yellow]         The agent may fail if it needs API keys.[/yellow]")
     console.print()
 
-    # Compute step numbering
-    hooks: dict[str, Any] = config.get("hooks", {})
-    pre_run_hooks: list[str] = hooks.get("pre-run", [])
-    post_run_hooks: list[str] = hooks.get("post-run", [])
-
     step: int = 0
-    total_steps: int = 2  # setup + cleanup (always present)
-    if not no_sandboxing and pre_run_hooks:
-        total_steps += 1
-    total_steps += 1  # running agent (always present)
-    if not no_sandboxing and post_run_hooks:
-        total_steps += 1
+    total_steps: int = 3  # setup + agent + cleanup
+    if not no_sandboxing:
+        total_steps += bool(config["hooks"]["pre-run"]) + bool(config["hooks"]["post-run"])
 
     def next_step(label: str) -> str:
         nonlocal step
         step += 1
         return f"[bold]\\[{step}/{total_steps}] {label}[/bold]"
 
-    # =====================================================================
-    # LOCAL MODE (--no-sandboxing)
-    # =====================================================================
-    if no_sandboxing:
-        from dlab.local import (
-            build_local_env,
-            build_local_prompt,
-            copy_docker_dir,
-            run_opencode_local,
-        )
-
-        console.print(next_step("Setting up local environment"))
-
-        # Check opencode is installed
-        if shutil.which("opencode") is None:
-            console.print(f"{I}[bold red]Error:[/bold red] opencode is not installed.")
-            console.print(f"{I}Install with: [bold]curl -fsSL https://opencode.ai/install | bash[/bold]")
-            console.print(f"{I}See: [dim]https://opencode.ai[/dim]")
-            return 1
-
-        # Copy docker/ as _docker/ so the agent can read it
-        copy_docker_dir(config["config_dir"], work_dir)
-        console.print(f"{I}[dim]Copied docker/ to _docker/[/dim]")
-
-        env_file_path: str | None = getattr(args, "env_file", None)
-        local_env: dict[str, str] = build_local_env(env_file=env_file_path)
-        console.print(f"{I}[green]Ready[/green]")
-
-        # Prepend system instructions to prompt
-        local_prompt: str = build_local_prompt(prompt, config)
-
-        console.print(next_step("Running agent ..."))
-        hint_text: Text = Text()
-        hint_text.append("dlab connect ", style="bold")
-        hint_text.append(work_dir, style="dim")
-        hint_text.append("\n  Live-monitor the run\n\n")
-        hint_text.append("dlab timeline ", style="bold")
-        hint_text.append(work_dir, style="dim")
-        hint_text.append("\n  View execution timeline after the run")
-        panel: Panel = Panel(hint_text, title="[dim]Monitoring[/dim]", border_style="dim", expand=False, padding=(0, 1))
-        console.print(Padding(panel, (0, 0, 0, 6)))
-
-        try:
-            logs_dir_local: Path = Path(work_dir) / "_opencode_logs"
-            exit_code, stdout, stderr = _run_with_log_spinner(
-                console, I, logs_dir_local,
-                lambda: run_opencode_local(work_dir, local_prompt, model, local_env),
-            )
-            if stderr:
-                console.print(f"{I}[red]{stderr}[/red]", highlight=False)
-        except KeyboardInterrupt:
-            console.print(f"\n{I}[yellow]Interrupted.[/yellow]")
-            exit_code = 130
-
-        console.print(next_step("Cleanup"))
-        if exit_code == 0:
-            console.print(f"{I}[bold green]Done.[/bold green]")
-        else:
-            console.print(f"{I}[bold red]Done (exit code {exit_code}).[/bold red]")
-
-        return exit_code
-
-    # =====================================================================
-    # DOCKER MODE (default)
-    # =====================================================================
-    force_rebuild: bool = getattr(args, "rebuild", False)
-    opencode_version: str = config["opencode_version"]
-
-    should_rebuild: bool
-    rebuild_reason: str
-    if force_rebuild:
-        should_rebuild = True
-        rebuild_reason = "--rebuild flag passed"
-    else:
-        should_rebuild, rebuild_reason = needs_rebuild(
-            config["config_dir"], image_name, opencode_version,
-        )
-
-    console.print(next_step("Setting up environment"))
-    if should_rebuild:
-        console.print(f"{I}[yellow]Building image:[/yellow] {image_name}")
-        console.print(f"{I}[dim]Reason: {rebuild_reason}[/dim]")
-        console.print(f"{I}[dim]opencode version: {opencode_version}[/dim]")
-        try:
-            build_line_count: int = 0
-            build_spinner: Spinner = Spinner("dots", style="dim")
-
-            def _build_renderable() -> Text:
-                text = Text(I)
-                text.append_text(build_spinner.render(_time.time()))
-                text.append(f" » {build_line_count} ", style="dim")
-                text.append("msgs", style="#555555")
-                return text
-
-            build_running: bool = True
-
-            with Live(_build_renderable(), console=console, refresh_per_second=10, transient=True) as build_live:
-                def _build_tick() -> None:
-                    while build_running:
-                        build_live.update(_build_renderable())
-                        _time.sleep(0.1)
-
-                build_ticker = threading.Thread(target=_build_tick, daemon=True)
-                build_ticker.start()
-
-                def _on_build_output(line: str) -> None:
-                    nonlocal build_line_count
-                    build_line_count += 1
-
-                build_image(config["config_dir"], image_name, opencode_version, on_output=_on_build_output)
-                build_running = False
-
-            console.print(f"{I}[green]Image built.[/green]")
-        except ValueError as e:
-            console.print(f"{I}[bold red]Error:[/bold red] {e}", highlight=False)
-            return 1
-    else:
-        console.print(f"{I}[dim]Image:[/dim] {image_name} [dim](cached)[/dim]")
-
-    dangling: int = count_dangling_images()
-    if dangling > 0:
-        console.print(f"{I}[yellow]Warning:[/yellow] {dangling} dangling Docker image(s) using disk space")
-        console.print(f"{I}[dim]Clean up with: docker image prune -f[/dim]")
-
-    env_file: str | None = getattr(args, "env_file", None)
-
-    # Forward all DLAB_* env vars from host to container
-    extra_env: dict[str, str] = {
-        key: value
-        for key, value in os.environ.items()
-        if key.startswith("DLAB_")
-    }
-    for key, value in extra_env.items():
-        console.print(f"{I}[dim]{key}={value}[/dim]")
-
-    try:
-        start_container(image_name, work_dir, container_name, env_file=env_file, extra_env=extra_env)
-        console.print(f"{I}[green]Container started:[/green] {container_name}")
-    except ValueError as e:
-        console.print(f"{I}[bold red]Error:[/bold red] {e}", highlight=False)
-        return 1
-
-    # Set up signal handlers to ensure container cleanup on interrupt
-    container_stopped: bool = False
-
-    interrupted: bool = False
-
-    def cleanup_handler(signum: int, frame: Any) -> None:
-        nonlocal interrupted
-        interrupted = True
-        console.print(f"\n{I}[yellow]Interrupted — will stop after cleanup.[/yellow]")
-        # Raise KeyboardInterrupt to break out of the blocking run_opencode call
-        raise KeyboardInterrupt
-
-    original_sigint = signal.signal(signal.SIGINT, cleanup_handler)
-    original_sigterm = signal.signal(signal.SIGTERM, cleanup_handler)
-
     exit_code: int = 1
+    interrupted: bool = False
     try:
-        # --- Pre-run hooks (optional step) ---
-        if pre_run_hooks:
-            console.print(next_step("Pre-run hooks"))
-            for script in pre_run_hooks:
-                console.print(f"{I}[cyan]{script}[/cyan]")
-                hook_exit, hook_out, hook_err = exec_command(
-                    container_name,
-                    ["bash", "-c", f"chmod +x /workspace/_hooks/{script} && /workspace/_hooks/{script}"],
-                )
-                if hook_out:
-                    for line in hook_out.rstrip("\n").split("\n"):
-                        console.print(f"{I}  [dim]{line}[/dim]")
-                if hook_err:
-                    console.print(f"{I}  [red]{hook_err.rstrip()}[/red]")
-                if hook_exit != 0:
-                    console.print(f"{I}[bold red]ERROR:[/bold red] {script} failed (exit {hook_exit})")
-                    exit_code = hook_exit
-                    raise RuntimeError(f"Pre-run hook failed: {script}")
-
-        # --- Running agent ---
-        console.print(next_step("Running agent ..."))
-        hint_text: Text = Text()
-        hint_text.append("dlab connect ", style="bold")
-        hint_text.append(work_dir, style="dim")
-        hint_text.append("\n  Live-monitor the run\n\n")
-        hint_text.append("dlab timeline ", style="bold")
-        hint_text.append(work_dir, style="dim")
-        hint_text.append("\n  View execution timeline after the run")
-        panel: Panel = Panel(hint_text, title="[dim]Monitoring[/dim]", border_style="dim", expand=False, padding=(0, 1))
-        console.print(Padding(panel, (0, 0, 0, 6)))
-
-        logs_dir_path: Path = Path(work_dir) / "_opencode_logs"
-        exit_code, stdout, stderr = _run_with_log_spinner(
-            console, I, logs_dir_path,
-            lambda: run_opencode(container_name, prompt, model),
-        )
-        if stderr:
-            console.print(f"{I}[red]{stderr}[/red]", highlight=False)
-
-        # --- Post-run hooks (optional step) ---
-        if post_run_hooks:
-            console.print(next_step("Post-run hooks"))
-            for script in post_run_hooks:
-                console.print(f"{I}[cyan]{script}[/cyan]")
-                hook_exit, hook_out, hook_err = exec_command(
-                    container_name,
-                    ["bash", "-c", f"chmod +x /workspace/_hooks/{script} && /workspace/_hooks/{script}"],
-                )
-                if hook_out:
-                    for line in hook_out.rstrip("\n").split("\n"):
-                        console.print(f"{I}  [dim]{line}[/dim]")
-                if hook_err:
-                    console.print(f"{I}  [red]{hook_err.rstrip()}[/red]")
-                if hook_exit != 0:
-                    console.print(f"{I}[bold yellow]WARNING:[/bold yellow] {script} failed (exit {hook_exit})")
-    except RuntimeError:
-        pass  # Hook failure — exit_code already set
+        with _signals_interrupt():
+            runner = _run_local if no_sandboxing else _run_docker
+            exit_code = runner(args, config, work_dir, prompt, model, console, next_step)
     except KeyboardInterrupt:
+        interrupted = True
         exit_code = 130
-    except Exception as e:
-        console.print(f"{I}[bold red]Error:[/bold red] {e}", highlight=False)
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        console.print(f"{INDENT}[bold red]Error:[/bold red] {e}", highlight=False)
+        exit_code = 1
     finally:
-        # Restore original signal handlers so a second Ctrl+C during cleanup
-        # does the default thing (hard exit) instead of looping
-        signal.signal(signal.SIGINT, original_sigint)
-        signal.signal(signal.SIGTERM, original_sigterm)
+        _settle(work_dir, exit_code, interrupted)
 
-        # --- Cleanup ---
+    if no_sandboxing:
         console.print(next_step("Cleanup"))
-        # Fix file ownership before stopping (container runs as root)
-        uid_gid: str = f"{os.getuid()}:{os.getgid()}"
-        exec_command(container_name, ["chown", "-R", uid_gid, "/workspace", "/_opencode_logs"])
-        console.print(f"{I}[dim]Stopping container...[/dim]")
-        stop_container(container_name)
-        container_stopped = True
-        if interrupted:
-            console.print(f"{I}[yellow]Interrupted.[/yellow]")
-        elif exit_code == 0:
-            console.print(f"{I}[bold green]Done.[/bold green]")
-        else:
-            console.print(f"{I}[bold red]Done (exit code {exit_code}).[/bold red]")
-
+    if interrupted:
+        console.print(f"{INDENT}[yellow]Interrupted.[/yellow]")
+    elif exit_code == 0:
+        console.print(f"{INDENT}[bold green]Done.[/bold green]")
+    else:
+        console.print(f"{INDENT}[bold red]Done (exit code {exit_code}).[/bold red]")
     return exit_code
-

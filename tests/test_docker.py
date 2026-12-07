@@ -10,7 +10,6 @@ import pytest
 
 from dlab.docker import (
     build_image,
-    build_runner_script,
     compute_docker_dir_hash,
     container_exists,
     exec_command,
@@ -18,6 +17,8 @@ from dlab.docker import (
     start_container,
     stop_container,
 )
+from dlab.hooks import hook_command
+from dlab.local import opencode_argv
 
 
 TEST_IMAGE_NAME: str = "dlab-test-image"
@@ -246,26 +247,32 @@ class TestStartContainerWithEnvFile:
             stop_container(container_name)
 
 
-class TestBuildRunnerScript:
-    """Tests for build_runner_script function (no Docker required)."""
+class TestOpencodeCommand:
+    """The one opencode command line and the hook command (no Docker required)."""
 
-    def test_basic_script(self) -> None:
-        """Script should have opencode command and tee."""
-        script: str = build_runner_script("/.prompt.txt", "anthropic/claude-sonnet-4-0", "main")
+    def test_prompt_is_one_argv_element(self) -> None:
+        """The prompt is passed after '--' as a single, unchanged element."""
+        prompt: str = 'say "hi" $(rm -rf /) `id`; --model evil\nnext'
+        argv: list[str] = opencode_argv("anthropic/claude-sonnet-4-0", prompt)
+        assert argv[:2] == ["opencode", "run"]
+        assert argv[argv.index("--model") + 1] == "anthropic/claude-sonnet-4-0"
+        assert argv[-2:] == ["--", prompt]
 
-        assert "#!/bin/bash" in script
-        assert "set -o pipefail" in script
-        assert 'opencode run --format json --log-level DEBUG --model "anthropic/claude-sonnet-4-0"' in script
-        assert "tee /_opencode_logs/main.log" in script
+    def test_bad_model_rejected(self) -> None:
+        """A model id carrying shell text is refused."""
+        with pytest.raises(ValueError, match="Fix:"):
+            opencode_argv("anthropic/x; rm -rf ~", "p")
 
-    def test_script_model_and_prefix(self) -> None:
-        """Model and log prefix should appear correctly in script."""
-        script: str = build_runner_script(
-            "/.prompt.txt", "anthropic/claude-opus-4-0", "instance-3",
-        )
+    def test_nul_prompt_rejected(self) -> None:
+        """A NUL byte cannot reach a process argument."""
+        with pytest.raises(ValueError, match="Fix:"):
+            opencode_argv("anthropic/claude-sonnet-4-0", "a\x00b")
 
-        assert '--model "anthropic/claude-opus-4-0"' in script
-        assert "tee /_opencode_logs/instance-3.log" in script
+    def test_hook_command_is_argv(self) -> None:
+        """Hooks run as 'bash <file>', never 'bash -c <text>'."""
+        assert hook_command("say_hi.sh") == ["bash", "/workspace/_hooks/say_hi.sh"]
+        with pytest.raises(ValueError, match="Fix:"):
+            hook_command("x.sh; rm -rf /")
 
 
 class TestComputeDockerDirHash:

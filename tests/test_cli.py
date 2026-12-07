@@ -2,12 +2,15 @@
 Tests for dlab.cli module.
 """
 
+import json
+import os
 import stat
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from dlab.cli import (
     cmd_connect,
@@ -150,265 +153,233 @@ class TestCreateParser:
         assert "OUTPUT_DIR" in result.stdout
 
 
+FAKES: Path = Path(__file__).resolve().parent / "golden" / "fakes"
+
+
+@pytest.fixture
+def fake_opencode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put the scripted fake ``opencode`` first on PATH; return its call record file."""
+    record: Path = tmp_path / "opencode-calls.jsonl"
+    monkeypatch.setenv("PATH", f"{FAKES}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("FAKE_OPENCODE_RECORD", str(record))
+    monkeypatch.delenv("FAKE_OPENCODE_SCENARIO", raising=False)
+    return record
+
+
+def _run(argv: list[str]) -> int:
+    """Parse ``argv`` and call cmd_run."""
+    return cmd_run(create_parser().parse_args(argv))
+
+
 class TestCmdRun:
-    """Tests for cmd_run function."""
+    """Tests for cmd_run: input validation runs before any Docker check."""
 
-    def test_missing_dpack(self) -> None:
+    def test_missing_dpack(self, capsys: pytest.CaptureFixture[str]) -> None:
         """Should fail if --dpack is missing."""
-        parser = create_parser()
-        args = parser.parse_args(["--data", "/path", "--prompt", "test"])
-        result: int = cmd_run(args)
-        assert result == 1
+        assert _run(["--data", "/path", "--prompt", "test"]) == 1
+        assert "--dpack is required" in capsys.readouterr().err
 
-    def test_missing_data(self, dpack_config_dir: Path) -> None:
+    def test_missing_data(self, dpack_config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """Should fail if --data is missing."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--prompt", "test",
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
+        assert _run(["--dpack", str(dpack_config_dir), "--prompt", "test"]) == 1
+        assert "--data is required" in capsys.readouterr().err
 
-    def test_missing_prompt(self, dpack_config_dir: Path, data_dir: Path) -> None:
+    def test_missing_prompt(self, dpack_config_dir: Path, data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """Should fail if neither --prompt nor --prompt-file is provided."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir)]) == 1
+        assert "--prompt or --prompt-file is required" in capsys.readouterr().err
 
     def test_missing_prompt_ok_when_not_required(
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
+    ) -> None:
+        """A decision-pack with requires_prompt: false runs without a prompt."""
+        config_path: Path = dpack_config_dir / "config.yaml"
+        config = yaml.safe_load(config_path.read_text())
+        config["requires_prompt"] = False
+        config_path.write_text(yaml.safe_dump(config))
+        result: int = _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir),
+                            "--work-dir", str(tmp_path / "work"), "--no-sandboxing"])
+        assert result == 0
+        assert fake_opencode.is_file()
+
+    def test_both_prompt_args(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Should not fail on missing prompt when requires_prompt is false."""
-        config_path: Path = dpack_config_dir / "config.yaml"
-        import yaml
-        with open(config_path) as f:
-            config = yaml.safe_load(f)
-        config["requires_prompt"] = False
-        with open(config_path, "w") as f:
-            yaml.dump(config, f)
-
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        result: int = cmd_run(args)
-        captured = capsys.readouterr()
-        assert "--prompt" not in captured.err
-
-    def test_both_prompt_args(self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path) -> None:
         """Should fail if both --prompt and --prompt-file are provided."""
         prompt_file: Path = tmp_path / "prompt.md"
         prompt_file.write_text("file prompt")
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir),
+                     "--prompt", "inline prompt", "--prompt-file", str(prompt_file)]) == 1
+        assert "Cannot specify both" in capsys.readouterr().err
 
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "inline prompt",
-            "--prompt-file", str(prompt_file),
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
-
-    def test_nonexistent_prompt_file(self, dpack_config_dir: Path, data_dir: Path) -> None:
+    def test_nonexistent_prompt_file(
+        self, dpack_config_dir: Path, data_dir: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """Should fail if --prompt-file does not exist."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt-file", "/nonexistent/prompt.md",
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir),
+                     "--prompt-file", "/nonexistent/prompt.md"]) == 1
+        assert "Prompt file not found" in capsys.readouterr().err
 
-    def test_invalid_dpack(self, data_dir: Path, tmp_path: Path) -> None:
+    def test_invalid_dpack(self, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """Should fail if decision-pack directory is invalid."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(tmp_path / "nonexistent"),
-            "--data", str(data_dir),
-            "--prompt", "test",
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
+        assert _run(["--dpack", str(tmp_path / "nonexistent"), "--data", str(data_dir), "--prompt", "test"]) == 1
+        assert "does not exist" in capsys.readouterr().err
 
-    def test_invalid_data_dir(self, dpack_config_dir: Path, tmp_path: Path) -> None:
-        """Should fail if data directory does not exist."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(tmp_path / "nonexistent"),
-            "--prompt", "test",
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
+    def test_invalid_data_dir(self, dpack_config_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        """Should fail if data directory does not exist, before creating anything."""
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(tmp_path / "nonexistent"),
+                     "--prompt", "test", "--work-dir", str(tmp_path / "work")]) == 1
+        assert "Data path does not exist" in capsys.readouterr().err
+        assert not (tmp_path / "work").exists()
 
-    @pytest.mark.requires("docker")
+    @pytest.mark.parametrize("model", ["no-slash", "anthropic/x; rm -rf ~", "$(id)/m"])
+    def test_bad_model_rejected_before_anything(
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, model: str,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """An invalid --model or default_model is refused with a Fix before a work dir exists."""
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "x",
+                     f"--model={model}", "--work-dir", str(tmp_path / "work"), "--no-sandboxing"]) == 1
+        assert "Fix:" in capsys.readouterr().err
+        config_path: Path = dpack_config_dir / "config.yaml"
+        config = yaml.safe_load(config_path.read_text())
+        config["default_model"] = model
+        config_path.write_text(yaml.safe_dump(config))
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "x",
+                     "--work-dir", str(tmp_path / "work"), "--no-sandboxing"]) == 1
+        assert "Fix:" in capsys.readouterr().err
+        assert not (tmp_path / "work").exists()
+
     def test_successful_run(
-        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """Run should create session, start container, and run opencode."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "test prompt",
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        result: int = cmd_run(args)
-        # opencode runs but fails (no API key / invalid model) — exit code 0
+        """Run should create the session, run opencode and record completion."""
+        result: int = _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test prompt",
+                            "--work-dir", str(tmp_path / "work"), "--no-sandboxing"])
         assert result == 0
+        out: str = capsys.readouterr().out
+        assert "Session:" in out
+        assert "test-dpack" in out
+        assert "dlab connect" in out
+        assert "dlab timeline" in out
+        assert "Done." in out
+        state = json.loads((tmp_path / "work" / ".state.json").read_text())
+        assert state["status"] == "completed"
+        assert (tmp_path / "work" / "data" / "sample.csv").is_file()
 
-        captured = capsys.readouterr()
-        assert "Session:" in captured.out
-        assert "test-dpack" in captured.out
-        assert "Container started:" in captured.out
-        assert "dlab connect" in captured.out
-        assert "dlab timeline" in captured.out
-        assert "Stopping container" in captured.out
-
-    @pytest.mark.requires("docker")
     def test_run_with_prompt_file(
-        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
     ) -> None:
-        """Should read prompt from file and run the full flow."""
+        """Should read the prompt from a file and pass it to opencode."""
         prompt_file: Path = tmp_path / "prompt.md"
         prompt_file.write_text("prompt from file")
-
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt-file", str(prompt_file),
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        result: int = cmd_run(args)
-        # opencode runs but fails (no API key) — exit code 0
+        result: int = _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir),
+                            "--prompt-file", str(prompt_file), "--work-dir", str(tmp_path / "work"),
+                            "--no-sandboxing"])
         assert result == 0
+        call = json.loads(fake_opencode.read_text().splitlines()[0])
+        assert call["argv"][-1].endswith("prompt from file")
 
-    @pytest.mark.requires("docker")
     def test_run_uses_default_model(
-        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         """Should use default_model from config if --model not provided."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "test",
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        result: int = cmd_run(args)
-        assert result == 0
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test",
+                     "--work-dir", str(tmp_path / "work"), "--no-sandboxing"]) == 0
+        assert "anthropic/claude-sonnet-4-0" in capsys.readouterr().out
+        assert json.loads(fake_opencode.read_text())["model"] == "anthropic/claude-sonnet-4-0"
 
-        captured = capsys.readouterr()
-        assert "anthropic/claude-sonnet-4-0" in captured.out
-
-    @pytest.mark.requires("docker")
     def test_run_uses_override_model(
-        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
     ) -> None:
         """Should use --model if provided."""
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "test",
-            "--model", "anthropic/claude-opus-4-0",
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        result: int = cmd_run(args)
-        assert result == 0
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test",
+                     "--model", "anthropic/claude-opus-4-0", "--work-dir", str(tmp_path / "work"),
+                     "--no-sandboxing"]) == 0
+        assert json.loads(fake_opencode.read_text())["model"] == "anthropic/claude-opus-4-0"
 
-    @pytest.mark.requires("docker")
-    def test_no_env_file_warning(
+    def test_no_env_file_error(
         self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Should error when no --env-file and no .env in decision-pack."""
-        # Remove .env so preflight catches missing orchestrator key
-        env_path: Path = dpack_config_dir / ".env"
-        if env_path.exists():
-            env_path.unlink()
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "test",
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
+        """Without an .env the orchestrator key check fails before Docker is consulted."""
+        (dpack_config_dir / ".env").unlink()
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test",
+                     "--work-dir", str(tmp_path / "work")]) == 1
         captured = capsys.readouterr()
         assert "requires an API key" in captured.out
+        assert "Docker daemon" not in captured.err
+        assert not (tmp_path / "work").exists()
 
     def test_env_file_autodetect_no_warning(
-        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         """Should not warn when .env exists in decision-pack (auto-detected)."""
-        (dpack_config_dir / ".env").write_text("SOME_KEY=value\n")
+        (dpack_config_dir / ".env").write_text("ANTHROPIC_API_KEY=test-key\nSOME_KEY=value\n")
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test",
+                     "--work-dir", str(tmp_path / "work"), "--no-sandboxing"]) == 0
+        assert "No --env-file provided" not in capsys.readouterr().out
 
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "test",
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        cmd_run(args)
-        captured = capsys.readouterr()
-        assert "No --env-file provided" not in captured.out
+    def test_opencode_failure_recorded(
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A failing opencode run ends with status failed and its exit code."""
+        monkeypatch.setenv("FAKE_OPENCODE_SCENARIO", "fail")
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test",
+                     "--work-dir", str(tmp_path / "work"), "--no-sandboxing"]) == 1
+        state = json.loads((tmp_path / "work" / ".state.json").read_text())
+        assert state["status"] == "failed"
+        assert state["exit_code"] == 1
 
 
 class TestErrorMessages:
     """Tests for user-friendly error messages."""
 
     def test_docker_not_available_message(
-        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Should show friendly Docker error with --no-sandboxing hint."""
-        import unittest.mock
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "test",
-            "--work-dir", str(tmp_path / "work"),
-        ])
-        with unittest.mock.patch("dlab.local.is_docker_available", return_value=False):
-            result: int = cmd_run(args)
-        assert result == 1
+        """With no docker on PATH, a friendly error suggests --no-sandboxing."""
+        empty_bin: Path = tmp_path / "empty-bin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test",
+                     "--work-dir", str(tmp_path / "work")]) == 1
         captured = capsys.readouterr()
         assert "Docker daemon" in captured.err
         assert "--no-sandboxing" in captured.err
         assert "Warning" in captured.err
+        assert not (tmp_path / "work").exists()
 
-    @pytest.mark.requires("docker")
-    def test_work_dir_exists_message(
-        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    def test_validation_before_docker_check(
+        self, dpack_config_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Should show friendly work-dir-exists error with rm hint."""
+        """A bad input is reported even when Docker is missing."""
+        monkeypatch.setenv("PATH", str(tmp_path))
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(tmp_path / "missing"), "--prompt", "x"]) == 1
+        err: str = capsys.readouterr().err
+        assert "Data path does not exist" in err
+        assert "Docker daemon" not in err
+
+    def test_work_dir_exists_message(
+        self, dpack_config_dir: Path, data_dir: Path, tmp_path: Path, fake_opencode: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Should show friendly work-dir-exists error with rm hint, leaving the dir alone."""
         existing: Path = tmp_path / "work"
         existing.mkdir()
-        parser = create_parser()
-        args = parser.parse_args([
-            "--dpack", str(dpack_config_dir),
-            "--data", str(data_dir),
-            "--prompt", "test",
-            "--work-dir", str(existing),
-        ])
-        result: int = cmd_run(args)
-        assert result == 1
-        captured = capsys.readouterr()
-        assert "already exists" in captured.out
-        assert "rm -rf" in captured.out
+        (existing / "keep.txt").write_text("mine")
+        assert _run(["--dpack", str(dpack_config_dir), "--data", str(data_dir), "--prompt", "test",
+                     "--work-dir", str(existing), "--no-sandboxing"]) == 1
+        out: str = capsys.readouterr().out
+        assert "already exists" in out
+        assert "rm -rf" in out
+        assert (existing / "keep.txt").read_text() == "mine"
+        assert not fake_opencode.exists()
 
 
 class TestCmdInstall:
@@ -539,7 +510,7 @@ class TestCLIIntegration:
     def test_unknown_flag_suggests_close_match(self) -> None:
         """Misspelled flag should suggest the correct one."""
         result = subprocess.run(
-            [sys.executable, "-m", "dlab.cli", "--dpak", "/tmp"],
+            [sys.executable, "-m", "dlab.cli", "--dpak", "some-dir"],
             capture_output=True,
             text=True,
         )
@@ -549,7 +520,7 @@ class TestCLIIntegration:
     def test_unknown_subcommand_suggests_close_match(self) -> None:
         """Misspelled subcommand should suggest the correct one."""
         result = subprocess.run(
-            [sys.executable, "-m", "dlab.cli", "instal", "/tmp"],
+            [sys.executable, "-m", "dlab.cli", "instal", "some-dir"],
             capture_output=True,
             text=True,
         )

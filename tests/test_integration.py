@@ -9,6 +9,8 @@ Run with:
 """
 
 import argparse
+import json
+import os
 import shutil
 import subprocess
 import uuid
@@ -89,6 +91,42 @@ def e2e_image(e2e_dpack_dir: Path) -> Generator[str, None, None]:
     yield E2E_IMAGE_NAME
     _remove_image(E2E_IMAGE_NAME)
     _remove_image(f"{E2E_IMAGE_NAME}-base")
+
+
+# ---------------------------------------------------------------------------
+# TestLocalPipeline (no Docker; the scripted fake opencode stands in for the model)
+# ---------------------------------------------------------------------------
+
+
+class TestLocalPipeline:
+    """The real poem decision-pack, run with --no-sandboxing against the fake opencode."""
+
+    def test_poem_local_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Session setup, hook copy, parallel tool generation and the run all happen for real."""
+        fakes: Path = REPO_ROOT / "tests" / "golden" / "fakes"
+        record: Path = tmp_path / "calls.jsonl"
+        monkeypatch.setenv("PATH", f"{fakes}{os.pathsep}{os.environ.get('PATH', '')}")
+        monkeypatch.setenv("FAKE_OPENCODE_RECORD", str(record))
+        monkeypatch.delenv("FAKE_OPENCODE_SCENARIO", raising=False)
+        env_file: Path = tmp_path / "test.env"
+        env_file.write_text("GOOGLE_GENERATIVE_AI_API_KEY=fake\nGEMINI_API_KEY=fake\n")
+        work_dir: Path = tmp_path / "work"
+
+        args: argparse.Namespace = create_parser().parse_args([
+            "--dpack", POEM_DPACK_DIR, "--prompt", "Write a poem; save summary.md",
+            "--work-dir", str(work_dir), "--env-file", str(env_file), "--no-sandboxing",
+        ])
+        assert cmd_run(args) == 0
+
+        assert (work_dir / "_hooks" / "say_hi.sh").is_file()
+        assert (work_dir / ".opencode" / "tools" / "parallel-agents.ts").is_file()
+        assert (work_dir / "summary.md").is_file()
+        assert "step_finish" in (work_dir / "_opencode_logs" / "main.log").read_text()
+        state: dict[str, Any] = json.loads((work_dir / ".state.json").read_text())
+        assert [h["status"] for h in state["history"]] == ["created", "running", "completed"]
+        call: dict[str, Any] = json.loads(record.read_text())
+        assert call["cwd"] == str(work_dir.resolve())
+        assert call["model"] == "google/gemini-2.0-flash"
 
 
 # ---------------------------------------------------------------------------

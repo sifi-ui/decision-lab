@@ -15,6 +15,9 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
+from dlab import names
+from dlab.local import opencode_argv, run_logged
+
 
 # Template for the wrapper Dockerfile that adds opencode to the base image
 # Dependencies:
@@ -501,44 +504,20 @@ def stop_container(container_name: str) -> None:
     )
 
 
-def build_runner_script(
-    prompt_file: str,
-    model: str,
-    log_prefix: str,
-) -> str:
-    """
-    Build the bash runner script that runs opencode inside a container.
-
-    Parameters
-    ----------
-    prompt_file : str
-        Path to the prompt file inside the container.
-    model : str
-        The model to use.
-    log_prefix : str
-        Prefix for log files.
-
-    Returns
-    -------
-    str
-        The bash script content.
-    """
-    return f'''#!/bin/bash
-set -o pipefail
-prompt=$(cat {prompt_file})
-opencode run --format json --log-level DEBUG --model "{model}" "$prompt" 2>&1 | tee /_opencode_logs/{log_prefix}.log
-'''
-
-
 def run_opencode(
     container_name: str,
     prompt: str,
     model: str,
+    log_dir: Path,
     timeout: int | None = None,
     log_prefix: str = "main",
 ) -> tuple[int, str, str]:
     """
-    Run opencode with a prompt inside a container, logging output to _opencode_logs.
+    Run opencode with a prompt inside a container, appending output to the session log.
+
+    The command is passed to ``docker exec`` as an argument list (no shell), so the
+    prompt reaches opencode as one unchanged argv element. Output is appended to
+    ``log_dir/<log_prefix>.log`` on the host (the work dir's ``_opencode_logs``).
 
     Parameters
     ----------
@@ -548,6 +527,8 @@ def run_opencode(
         The prompt to send to opencode.
     model : str
         The model to use (e.g., "anthropic/claude-sonnet-4-5").
+    log_dir : Path
+        Host directory for the log file.
     timeout : int | None
         Timeout in seconds. None means no timeout.
     log_prefix : str
@@ -556,36 +537,8 @@ def run_opencode(
     Returns
     -------
     tuple[int, str, str]
-        Tuple of (exit_code, stdout, stderr).
+        Tuple of (exit_code, output, "").
     """
-    # Write prompt to a file to avoid shell quoting issues
-    # (prompts can contain quotes, $, backticks, newlines, etc.)
-    # The file is written via docker exec with stdin - completely safe
-    prompt_file: str = "/.prompt.txt"
-
-    # Write prompt file using cat with stdin (bypasses all shell escaping)
-    write_result: subprocess.CompletedProcess[bytes] = subprocess.run(
-        ["docker", "exec", "-i", container_name, "sh", "-c", f"cat > {prompt_file}"],
-        input=prompt.encode(),
-        capture_output=True,
-    )
-    if write_result.returncode != 0:
-        return write_result.returncode, "", write_result.stderr.decode()
-
-    # Build the runner script that reads the prompt file and runs opencode
-    # This avoids any shell expansion of the prompt content
-    runner_script: str = build_runner_script(prompt_file, model, log_prefix)
-    runner_file: str = "/.run_opencode.sh"
-
-    write_runner: subprocess.CompletedProcess[bytes] = subprocess.run(
-        ["docker", "exec", "-i", container_name, "sh", "-c", f"cat > {runner_file} && chmod +x {runner_file}"],
-        input=runner_script.encode(),
-        capture_output=True,
-    )
-    if write_runner.returncode != 0:
-        return write_runner.returncode, "", write_runner.stderr.decode()
-
-    # Run the script
-    command: list[str] = ["bash", runner_file]
-
-    return exec_command(container_name, command, timeout=timeout)
+    command: list[str] = ["docker", "exec", "-w", "/workspace", names.container_name(container_name),
+                          *opencode_argv(model, prompt)]
+    return run_logged(command, log_dir / f"{names.agent_name(log_prefix)}.log", timeout=timeout)
