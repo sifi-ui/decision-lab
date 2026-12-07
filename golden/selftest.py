@@ -79,6 +79,9 @@ def run(names: list[str] | None = None, report: Path | None = None) -> int:
                 if control:
                     ok: bool = code == 0 and secs <= plan["control"]["max_seconds"]
                     caught: str = "-"
+                elif case.get("gate_only"):
+                    ok = code != 0
+                    caught = f"gate:{_caught_by(out)}"
                 else:
                     # The gate must fail, and the behavioural proofs alone (spec + tests, with the drift
                     # and guard locks out of the picture) must fail too: re-locking cannot hide a bug.

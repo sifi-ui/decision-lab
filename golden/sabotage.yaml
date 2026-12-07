@@ -1,0 +1,83 @@
+# Regressions the gate must catch. `python -m golden selftest` applies each one alone to a clean copy of
+# HEAD and requires `golden ci` to fail. Unless `gate_only` is set, the behavioural proofs alone
+# (`golden prove`: specs + tests, locks ignored) must fail as well, so re-locking cannot hide the bug.
+# Each `find` must occur exactly once in `file`; update the entry when the code moves.
+
+control:
+  name: control-unrelated-readme-edit
+  file: README.md
+  append: "\nA sentence that touches no golden path.\n"
+  max_seconds: 60
+
+sabotage:
+  - name: g1-prompt-parsed-as-flags
+    path: G1
+    file: dlab/local.py
+    find: '"--model", names.model_id(model), "--", prompt]'
+    replace: '"--model", names.model_id(model), prompt]'
+  - name: g1-model-unvalidated
+    path: G1
+    file: dlab/local.py
+    find: '"--model", names.model_id(model), "--", prompt]'
+    replace: '"--model", model, "--", prompt]'
+  - name: g1-illegal-transition-allowed
+    path: G1
+    file: dlab/session.py
+    find: "    if (old, new) not in TRANSITIONS:\n"
+    replace: "    if (old, new) not in TRANSITIONS and old != \"completed\":\n"
+  - name: g2-resume-reopens-completed
+    path: G2
+    file: dlab/session.py
+    find: "    if status == Status.COMPLETED.value:\n"
+    replace: "    if status == \"complete\":\n"
+  - name: g3-consolidate-below-quorum
+    path: G3
+    file: dlab/js/parallel-agents.ts
+    find: "  if (succeeded < min) return"
+    replace: "  if (succeeded < min - 1) return"
+  - name: g4-overwrite-foreign-dir
+    path: G4
+    file: dlab/create_dpack.py
+    find: 'return kind in ("absent", "empty") or (kind == "owned" and overwrite)'
+    replace: 'return kind in ("absent", "empty") or overwrite'
+  - name: g5-clobber-foreign-command
+    path: G5
+    file: dlab/install.py
+    find: '    return "owned" if wrapper_owner(path) is not None else "foreign"'
+    replace: '    return "owned"'
+  - name: g6-partial-line-delivered
+    path: G6
+    file: dlab/logs.py
+    find: "        self._buf += data[start:]\n"
+    replace: "        if start < len(data):\n            self._emit(data[start:], records)\n"
+  - name: g7-holdout-gate-dropped
+    path: G7
+    file: decision-packs/futurepath/docker/futurepath_lib/lab.py
+    find: "    return dev_new > dev_cur + EPS and hold_new >= hold_cur - EPS"
+    replace: "    return dev_new > dev_cur + EPS"
+  - name: g7-score-unclamped
+    path: G7
+    file: decision-packs/futurepath/docker/futurepath_lib/lab.py
+    find: "score = min(1.0, max(0.0, raw))"
+    replace: "score = raw"
+  - name: core-names-allow-dots-and-slashes
+    path: core
+    file: dlab/names.py
+    find: 'IDENT: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")'
+    replace: 'IDENT: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,63}")'
+  - name: guard-lint-disable-comment
+    path: guard
+    gate_only: true
+    file: dlab/run.py
+    append: "\nUNUSED = 1  # noqa: F841\n"
+  - name: guard-skipped-test
+    path: guard
+    gate_only: true
+    file: tests/golden/g5_install/test_e2e.py
+    append: "\n\n@pytest.mark.skip(reason=\"flaky\")\ndef test_skipped() -> None:\n    assert False\n"
+  - name: guard-ci-bypass
+    path: guard
+    gate_only: true
+    file: .github/workflows/golden.yml
+    find: "        run: python -m golden ci\n"
+    replace: "        run: python -m golden ci || true\n"
