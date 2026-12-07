@@ -10,7 +10,34 @@ The easiest way to create a decision-pack is the interactive wizard:
 dlab create-dpack
 ```
 
-This walks through 8 screens covering name, container setup, features, model, permissions, directory skeletons, skill search, and review.
+This walks through 8 screens covering name, container setup, features, model, permissions, directory skeletons, skill search, and review. Leaving the model empty uses dlab's default model (`dlab.config.DEFAULT_MODEL`).
+
+Programmatically, call `dlab.create_dpack.generate_dpack(output_dir, config)` (the wizard does the same). It does not modify `config`.
+
+### Validation
+
+Every input is checked before anything is written; a bad value raises `ValueError` with a `Fix:` line:
+
+- Names that become paths or commands (`name`, `agent_name`, `cli_name`, skill `org_slug`/`skill_name`) must be letters, digits, `-` or `_`, starting with a letter or digit (max 64 chars). `../x`, `a/b` or a trailing newline are rejected.
+- `default_model` must be `provider/model`; `base_image` and `docker_image_name` must be lowercase Docker references (max 255 chars); `python_lib_name` must be a Python module name. These are the only user values that reach the Dockerfile and `pixi.toml`, so no newline or quote can add a Dockerfile instruction or TOML key.
+- Unknown config keys, unknown permissions (including the hard-coded ones such as `question`), unknown skeletons and non-boolean flags are refused rather than ignored.
+- Free text (`description`, `agent_description`, max 2000 chars) is written with `yaml.safe_dump`, so quotes, newlines or `---` are stored literally and can never add YAML or frontmatter keys.
+
+### Creating and overwriting
+
+The pack is built in a temporary sibling directory and swapped into place only when complete (`dlab.fs_atomic.replace_dir`). If anything fails mid-build, the temp directory is removed and whatever was at the target is untouched.
+
+Every generated pack contains `.dlab-pack.json`, which marks it as created by dlab and records the phases of the run that created it (`idle -> validated -> building -> swapped`). What happens at an existing target depends on what is there:
+
+| Target | Without `overwrite_existing` | With `overwrite_existing=True` |
+|--------|------------------------------|--------------------------------|
+| Absent or an empty directory | Created | Created |
+| A dlab pack (has `.dlab-pack.json`) | Refused ("already exists") | Replaced atomically |
+| Anything else (files, a symlink, a non-empty directory without the marker) | Refused | Refused: dlab never deletes it |
+
+Packs created before the marker existed count as "anything else": dlab will not overwrite them, so move them away first. The wizard applies the same rule: its **Delete & Overwrite** button only appears for dlab packs.
+
+The protocol is specified in `golden/specs/create/CreateDpack.tla` (property `NeverPartialOrForeignDelete`).
 
 ## Directory Structure
 
@@ -19,6 +46,7 @@ my-dpack/
   config.yaml              # Required: decision-pack metadata
   .env.example             # Auto-generated: Required API keys
   .gitignore               # Auto-generated: Excludes .env
+  .dlab-pack.json          # Auto-generated: dlab ownership marker + creation history
   deploy_modal.sh          # Optional: Hook script (if Modal enabled)
   docker/
     Dockerfile             # Required: Base Docker image
@@ -46,7 +74,7 @@ my-dpack/
 name: my-dpack
 description: What this decision-pack does
 docker_image_name: dlab-my-dpack
-default_model: opencode/big-pickle
+default_model: opencode/big-pickle   # dlab.config.DEFAULT_MODEL
 
 # Optional fields
 requires_data: true           # If false, --data becomes optional (default: true)
@@ -136,6 +164,10 @@ The create-dpack wizard supports four package managers:
 | pip | `python:3.11-slim` | `requirements.txt` | General projects |
 | uv | `python:3.11-slim` | `requirements.txt` | Fast pip alternative |
 | pixi | `debian:bookworm-slim` | `pixi.toml` | Modern conda-forge |
+
+## Parallel Agent Configs
+
+`opencode/parallel_agents/<name>.yaml` is validated and rendered only by `dlab.parallel_config` (fields and defaults in `dlab/data/parallel_agent.schema.json`). The generated `example-worker.yaml` and the `dlab create-parallel-agent` wizard both build a dict and render it there, so `default_model` is always set (to the pack's `default_model`, or dlab's default when the pack has none) and `summarizer_prompt` contains the `{summary_paths}` placeholder. The wizard rejects invalid agent names with a `Fix:` message and writes the worker `.md` with the same template `generate_dpack` uses.
 
 ## Environment Variables
 

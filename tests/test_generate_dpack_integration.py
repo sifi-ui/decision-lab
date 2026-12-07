@@ -50,7 +50,7 @@ EXPECTED_PYTHON_PATHS: dict[str, str] = {
 def _run_in_container(image_name: str, command: list[str]) -> tuple[int, str, str]:
     """Start a container, run a command, stop it, return (exit_code, stdout, stderr)."""
     container_name: str = f"test-{uuid.uuid4().hex[:8]}"
-    work_dir: Path = Path(f"/tmp/test-work-{container_name}")
+    work_dir: Path = Path(tempfile.mkdtemp(prefix=f"test-work-{container_name}-"))
     work_dir.mkdir(parents=True, exist_ok=True)
     (work_dir / "_opencode_logs").mkdir(exist_ok=True)
 
@@ -149,7 +149,7 @@ def _test_modal_importable(dpack_info: tuple[str, str, Path]) -> None:
 def _test_deploy_hook(dpack_info: tuple[str, str, Path]) -> None:
     _, image_name, dpack_path = dpack_info
     container_name: str = f"test-hook-{uuid.uuid4().hex[:8]}"
-    work_dir: Path = Path(f"/tmp/test-work-{container_name}")
+    work_dir: Path = Path(tempfile.mkdtemp(prefix=f"test-work-{container_name}-"))
     work_dir.mkdir(parents=True, exist_ok=True)
     (work_dir / "_opencode_logs").mkdir(exist_ok=True)
 

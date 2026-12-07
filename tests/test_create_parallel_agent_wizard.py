@@ -7,8 +7,10 @@ from typing import Any
 import pytest
 import yaml
 
-from textual.widgets import Checkbox, Input, OptionList
+from textual.widgets import Button, Checkbox, Input, OptionList
 
+from dlab import parallel_config
+from dlab.config import DEFAULT_MODEL
 from dlab.create_parallel_agent_wizard import (
     CreateParallelAgentApp,
     ParallelAgentScreen,
@@ -158,9 +160,11 @@ class TestParallelAgentScreen:
             await pilot.pause(delay=PAUSE)
             yaml_file: Path = dpack / "opencode" / "parallel_agents" / "worker-a.yaml"
             assert yaml_file.exists()
-            content: dict[str, Any] = yaml.safe_load(yaml_file.read_text())
+            content: dict[str, Any] = parallel_config.load(yaml_file)
             assert content["name"] == "worker-a"
             assert content["failure_behavior"] == "continue"
+            assert content["default_model"] == "anthropic/claude-sonnet-4-0"
+            assert content["summarizer_model"] == "anthropic/claude-sonnet-4-0"
 
     @pytest.mark.asyncio
     async def test_creates_yaml_new_agent(self, dpack: Path) -> None:
@@ -176,9 +180,11 @@ class TestParallelAgentScreen:
             await pilot.click("#create-btn")
             await pilot.pause(delay=PAUSE)
             yaml_file: Path = dpack / "opencode" / "parallel_agents" / "new-worker.yaml"
-            assert yaml_file.exists()
+            assert parallel_config.load(yaml_file)["name"] == "new-worker"
             agent_file: Path = dpack / "opencode" / "agents" / "new-worker.md"
-            assert agent_file.exists()
+            meta: dict[str, Any] = yaml.safe_load(agent_file.read_text().split("---\n")[1])
+            assert meta["description"] == "Parallel agent: new-worker"
+            assert meta["mode"] == "subagent"
 
     @pytest.mark.asyncio
     async def test_model_prefilled(self, dpack: Path) -> None:
@@ -229,3 +235,59 @@ class TestParallelAgentScreen:
             for i in range(ol.option_count):
                 option_text: str = str(ol.get_option_at_index(i).prompt)
                 assert "claude-opus" in option_text.lower()
+
+
+class TestGeneratedFiles:
+    """What the wizard writes must load with the parallel config owner, exactly as entered."""
+
+    @pytest.mark.asyncio
+    async def test_no_model_in_dpack_falls_back_to_default(self, dpack: Path) -> None:
+        """A decision-pack without a model must not produce `--model undefined`."""
+        cfg_file: Path = dpack / "config.yaml"
+        cfg_file.write_text(cfg_file.read_text().replace("anthropic/claude-sonnet-4-0", '""'))
+        app = CreateParallelAgentApp(str(dpack))
+        async with app.run_test(size=(120, 80)) as pilot:
+            await pilot.pause(delay=PAUSE)
+            app.screen.query_one("#summarizer-model-input", Input).value = ""
+            await pilot.pause(delay=PAUSE)
+            app.screen.query_one("#create-btn", Button).press()
+            await pilot.pause(delay=PAUSE)
+        cfg: dict[str, Any] = parallel_config.load(dpack / "opencode" / "parallel_agents" / "worker-a.yaml")
+        assert cfg["default_model"] == DEFAULT_MODEL
+        assert cfg["summarizer_model"] == DEFAULT_MODEL
+
+    @pytest.mark.asyncio
+    async def test_hostile_description_written_literally(self, dpack: Path) -> None:
+        """Quotes and newlines in the description cannot add YAML or frontmatter keys."""
+        hostile: str = 'x"\nfailure_behavior: fail_fast\n---\nmode: primary'
+        app = CreateParallelAgentApp(str(dpack))
+        async with app.run_test(size=(120, 80)) as pilot:
+            await pilot.pause(delay=PAUSE)
+            ol = app.screen.query_one("#agent-select")
+            ol.highlighted = ol.option_count - 1
+            await pilot.pause(delay=PAUSE)
+            app.screen.query_one("#pa-name-input", Input).value = "evil"
+            app.screen.query_one("#pa-desc-input", Input).value = hostile
+            app.screen.query_one("#create-btn", Button).press()
+            await pilot.pause(delay=PAUSE)
+        cfg: dict[str, Any] = parallel_config.load(dpack / "opencode" / "parallel_agents" / "evil.yaml")
+        assert cfg["description"] == hostile
+        assert cfg["failure_behavior"] == "continue"
+        meta: dict[str, Any] = yaml.safe_load((dpack / "opencode" / "agents" / "evil.md").read_text().split("\n---\n")[0])
+        assert meta["description"] == hostile
+        assert meta["mode"] == "subagent"
+
+    @pytest.mark.asyncio
+    async def test_traversal_agent_name_rejected(self, dpack: Path) -> None:
+        app = CreateParallelAgentApp(str(dpack))
+        async with app.run_test(size=(120, 80)) as pilot:
+            await pilot.pause(delay=PAUSE)
+            ol = app.screen.query_one("#agent-select")
+            ol.highlighted = ol.option_count - 1
+            await pilot.pause(delay=PAUSE)
+            app.screen.query_one("#pa-name-input", Input).value = "../../escape"
+            app.screen.query_one("#create-btn", Button).press()
+            await pilot.pause(delay=PAUSE)
+            assert "Fix:" in str(app.screen.query_one("#pa-name-error").render())
+        assert not (dpack / "opencode" / "parallel_agents").exists()
+        assert not (dpack.parent / "escape.yaml").exists()

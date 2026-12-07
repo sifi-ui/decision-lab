@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import yaml
 
+from dlab import parallel_config
+from dlab.config import DEFAULT_MODEL
 from dlab.create_dpack import (
     filter_models,
     generate_dpack,
@@ -51,7 +53,7 @@ class TestFilterModels:
         """Empty query should return all known models."""
         result: list[str] = filter_models("")
         assert len(result) > 0
-        assert "opencode/big-pickle" in result
+        assert DEFAULT_MODEL in result
 
     def test_filter_by_provider(self) -> None:
         """Should filter by provider prefix."""
@@ -193,19 +195,38 @@ class TestGenerateDpack:
 
     def test_rejects_invalid_name(self, tmp_path: Path) -> None:
         """Should raise ValueError for invalid names."""
-        with pytest.raises(ValueError, match="alphanumeric"):
+        with pytest.raises(ValueError, match="Fix:"):
             generate_dpack(tmp_path, {"name": "bad name!"})
+        assert list(tmp_path.iterdir()) == []
 
     def test_rejects_empty_name(self, tmp_path: Path) -> None:
         """Should raise ValueError for empty name."""
-        with pytest.raises(ValueError, match="required"):
+        with pytest.raises(ValueError, match="required.*Fix:"):
             generate_dpack(tmp_path, {"name": ""})
 
-    def test_rejects_existing_directory(self, tmp_path: Path) -> None:
-        """Should raise ValueError if directory already exists."""
+    def test_rejects_existing_foreign_directory(self, tmp_path: Path) -> None:
+        """A non-empty directory dlab did not create is refused, even with overwrite_existing."""
         (tmp_path / "existing").mkdir()
-        with pytest.raises(ValueError, match="already exists"):
-            generate_dpack(tmp_path, {"name": "existing"})
+        (tmp_path / "existing" / "notes.txt").write_text("mine")
+        for overwrite in (False, True):
+            with pytest.raises(ValueError, match="not created by dlab.*Fix:"):
+                generate_dpack(tmp_path, {"name": "existing", "overwrite_existing": overwrite})
+        assert (tmp_path / "existing" / "notes.txt").read_text() == "mine"
+
+    def test_empty_existing_directory_is_filled(self, tmp_path: Path) -> None:
+        """An empty directory holds nothing to lose, so it is replaced without a flag."""
+        (tmp_path / "existing").mkdir()
+        result: Path = generate_dpack(tmp_path, {"name": "existing"})
+        assert (result / "config.yaml").is_file()
+
+    def test_config_not_mutated(self, tmp_path: Path) -> None:
+        config: dict[str, Any] = {"name": "keep"}
+        generate_dpack(tmp_path, config)
+        assert config == {"name": "keep"}
+
+    def test_rejects_unknown_key(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="Unknown config key.*Fix:"):
+            generate_dpack(tmp_path, {"name": "x", "agent_nmae": "typo"})
 
     def test_defaults_applied(self, tmp_path: Path) -> None:
         """Should apply sensible defaults when config is minimal."""
@@ -213,7 +234,7 @@ class TestGenerateDpack:
 
         config_content: str = (tmp_path / "test-dpack" / "config.yaml").read_text()
         assert "dlab-test-dpack" in config_content
-        assert "opencode/big-pickle" in config_content
+        assert yaml.safe_load(config_content)["default_model"] == DEFAULT_MODEL
 
         oc_json: dict[str, Any] = json.loads(
             (tmp_path / "test-dpack" / "opencode" / "opencode.json").read_text()
@@ -281,17 +302,17 @@ class TestPermissions:
         assert data["permission"]["external_directory"] == "deny"
 
     def test_hardcoded_permissions_not_overridable(self, tmp_path: Path) -> None:
-        """Hardcoded permissions should not be affected by user config."""
+        """Hardcoded permissions cannot be set from config: the attempt is refused, not ignored."""
         config: dict[str, Any] = {
             "name": "perm-hard",
             "permissions": {"question": "allow"},
         }
-        generate_dpack(tmp_path, config)
-
+        with pytest.raises(ValueError, match="Unknown permission 'question'.*Fix:"):
+            generate_dpack(tmp_path, config)
+        generate_dpack(tmp_path, {"name": "perm-hard"})
         data: dict[str, Any] = json.loads(
             (tmp_path / "perm-hard" / "opencode" / "opencode.json").read_text()
         )
-        # question is hardcoded to deny, not configurable
         assert data["permission"]["question"] == "deny"
 
 
@@ -380,11 +401,12 @@ class TestSkeletonParallelAgents:
 
         yaml_file: Path = tmp_path / "pa-test" / "opencode" / "parallel_agents" / "example-worker.yaml"
         assert yaml_file.is_file()
-        content: str = yaml_file.read_text()
-        assert "name: example-worker" in content
-        assert "subagent_suffix_prompt:" in content
-        assert "summarizer_prompt:" in content
-        assert "summarizer_model:" in content
+        cfg: dict[str, Any] = parallel_config.load(yaml_file)
+        assert cfg["name"] == "example-worker"
+        assert cfg["default_model"] == DEFAULT_MODEL
+        assert cfg["summarizer_model"] == DEFAULT_MODEL
+        assert "{summary_paths}" in cfg["summarizer_prompt"]
+        assert cfg["subagent_suffix_prompt"]
 
     def test_parallel_implies_subagent_worker(self, tmp_path: Path) -> None:
         """parallel_agents should auto-create example-worker.md (implies subagents)."""
@@ -818,7 +840,7 @@ class TestGetProviderEnvVars:
 
     def test_opencode_provider(self) -> None:
         from dlab.create_dpack import get_provider_env_vars
-        result: list[str] = get_provider_env_vars("opencode/big-pickle")
+        result: list[str] = get_provider_env_vars(DEFAULT_MODEL)
         assert "OPENCODE_API_KEY" in result
 
     def test_unknown_provider(self) -> None:
@@ -853,7 +875,7 @@ class TestOverwriteExisting:
 
     def test_no_overwrite_raises(self, tmp_path: Path) -> None:
         generate_dpack(tmp_path, {"name": "ow-test2"})
-        with pytest.raises(ValueError, match="already exists"):
+        with pytest.raises(ValueError, match="already exists.*Fix:"):
             generate_dpack(tmp_path, {"name": "ow-test2"})
 
 
