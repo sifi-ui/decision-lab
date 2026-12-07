@@ -9,6 +9,8 @@ Provides:
 import csv
 import io
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from textual.widgets import ListView, ListItem, Static, DataTable
@@ -17,6 +19,26 @@ from textual.message import Message
 from rich.text import Text
 from rich.markdown import Markdown
 from rich.syntax import Syntax
+
+
+def open_in_default_app(path: Path) -> None:
+    """
+    Open ``path`` in the system's default viewer, without a shell.
+
+    Windows uses ``explorer <file>`` (opens the default app for the file) rather than
+    ``start`` (a shell builtin) or ``os.startfile`` (ruff S606).
+
+    Parameters
+    ----------
+    path : Path
+        File to open.
+    """
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", str(path)])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
 
 
 # File extensions to include as artifacts
@@ -279,19 +301,11 @@ class ArtifactList(ListView):
         bool
             True if file was opened, False if no file highlighted.
         """
-        import subprocess
-        import sys
-
         path = self.get_highlighted_path()
         if not path or not path.exists():
             return False
 
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])
-        elif sys.platform == "win32":
-            subprocess.Popen(["start", str(path)], shell=True)
-        else:
-            subprocess.Popen(["xdg-open", str(path)])
+        open_in_default_app(path)
 
         return True
 
@@ -406,19 +420,10 @@ class FileViewer(VerticalScroll, can_focus=True):
         bool
             True if file was opened, False if no file selected.
         """
-        import subprocess
-        import sys
-
         if not self._file_path or not self._file_path.exists():
             return False
 
-        # Open with system default viewer
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", str(self._file_path)])
-        elif sys.platform == "win32":
-            subprocess.Popen(["start", str(self._file_path)], shell=True)
-        else:
-            subprocess.Popen(["xdg-open", str(self._file_path)])
+        open_in_default_app(self._file_path)
 
         return True
 
@@ -476,18 +481,10 @@ class ImageDisplay(Static):
 
     def _open_file(self) -> None:
         """Open the file in system default viewer."""
-        import subprocess
-        import sys
-
         if not self._path.exists():
             return
 
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", str(self._path)])
-        elif sys.platform == "win32":
-            subprocess.Popen(["start", str(self._path)], shell=True)
-        else:
-            subprocess.Popen(["xdg-open", str(self._path)])
+        open_in_default_app(self._path)
 
 
 class PdfDisplay(Static):
@@ -524,18 +521,10 @@ class PdfDisplay(Static):
 
     def _open_file(self) -> None:
         """Open the file in system default viewer."""
-        import subprocess
-        import sys
-
         if not self._path.exists():
             return
 
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", str(self._path)])
-        elif sys.platform == "win32":
-            subprocess.Popen(["start", str(self._path)], shell=True)
-        else:
-            subprocess.Popen(["xdg-open", str(self._path)])
+        open_in_default_app(self._path)
 
 
 class MarkdownDisplay(Static):

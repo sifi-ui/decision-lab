@@ -8,69 +8,21 @@ Supports both completed and running jobs - running jobs show agents
 with "RUNNING" status and extend to current time in the Gantt chart.
 """
 
-import json
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from dlab.logs import dig, event_timestamp, event_type, is_log_complete, iter_events, printable, source_name
+
+__all__ = ["build_timeline", "discover_agents", "format_duration", "is_log_complete", "ms_to_datetime",
+           "natural_sort_key", "parse_log_file", "print_timeline", "run_timeline"]
+
 
 def ms_to_datetime(timestamp_ms: int) -> datetime:
     """Convert millisecond timestamp to datetime."""
     return datetime.fromtimestamp(timestamp_ms / 1000)
-
-
-def is_log_complete(log_path: Path) -> bool:
-    """
-    Check if a log file represents a completed run.
-
-    A log is complete if:
-    - Its last step_finish event has reason: "stop" or "error", OR
-    - It contains an "error" event (job crashed/terminated)
-
-    Running logs have step_finish events with reason: "tool-calls".
-
-    Parameters
-    ----------
-    log_path : Path
-        Path to the log file.
-
-    Returns
-    -------
-    bool
-        True if the log shows a completed run, False if still running.
-    """
-    if not log_path.exists():
-        return False
-
-    last_step_finish: dict[str, Any] | None = None
-    has_error: bool = False
-
-    with open(log_path, "r") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("[STDERR]"):
-                continue
-            try:
-                data = json.loads(line)
-                event_type = data.get("type")
-                if event_type == "step_finish":
-                    last_step_finish = data
-                elif event_type == "error":
-                    has_error = True
-            except json.JSONDecodeError:
-                continue
-
-    # Error event means job terminated (crashed)
-    if has_error:
-        return True
-
-    if last_step_finish is None:
-        return False
-
-    reason = last_step_finish.get("part", {}).get("reason", "")
-    return reason in ("stop", "error")
 
 
 def natural_sort_key(name: str) -> tuple:
@@ -171,110 +123,95 @@ def parse_log_file(log_path: Path) -> list[dict[str, Any]]:
     list[dict[str, Any]]
         List of parsed events with timestamp, type, and description.
     """
-    events = []
+    events: list[dict[str, Any]] = []
 
-    with open(log_path, "r") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
+    # Lines that are not JSON objects (DEBUG output, [STDERR] lines, garbage) and
+    # objects without a valid type and timestamp are not timeline events.
+    for record in iter_events(log_path):
+        if not record.parsed:
+            continue
+        data: dict[str, Any] = record.event
+        timestamp: int | None = event_timestamp(data)
+        kind: str | None = event_type(data)
+        if timestamp is None or kind is None:
+            continue
+        part: dict[str, Any] = dig(data, "part", default={})
 
-            # Skip non-JSON lines (like [STDERR] prefixed lines)
-            if line.startswith("[STDERR]"):
-                continue
+        event: dict[str, Any] = {
+            "timestamp": timestamp,
+            "datetime": ms_to_datetime(timestamp),
+            "type": kind,
+            "source": log_path.stem,
+        }
 
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        # Extract relevant details based on event type
+        if kind == "step_start":
+            event["description"] = "Step started"
 
-            timestamp = data.get("timestamp")
-            event_type = data.get("type")
-            part = data.get("part", {})
+        elif kind == "step_finish":
+            event["description"] = f"Step finished ({part.get('reason', 'unknown')})"
+            cost: Any = part.get("cost", 0)
+            tokens: Any = part.get("tokens", {})
+            if cost and isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                event["cost"] = cost
+            if tokens:
+                event["tokens"] = tokens
 
-            if not timestamp or not event_type:
-                continue
+        elif kind == "text":
+            text: str = str(part.get("text", ""))
+            # Truncate long text
+            if len(text) > 100:
+                text = text[:100] + "..."
+            event["description"] = f"Text: {text}"
 
-            event: dict[str, Any] = {
-                "timestamp": timestamp,
-                "datetime": ms_to_datetime(timestamp),
-                "type": event_type,
-                "source": log_path.stem,
-            }
+        elif kind == "tool_use":
+            tool: str = str(part.get("tool", "unknown"))
+            state: dict[str, Any] = dig(part, "state", default={})
+            status: Any = state.get("status", "unknown")
+            input_data: dict[str, Any] = dig(state, "input", default={})
+            time_data: dict[str, Any] = dig(state, "time", default={})
+            start: Any = time_data.get("start")
+            end: Any = time_data.get("end")
+            timed: bool = isinstance(start, int) and isinstance(end, int) and bool(start) and bool(end)
 
-            # Extract relevant details based on event type
-            if event_type == "step_start":
-                event["description"] = "Step started"
+            # Get tool-specific description
+            if tool == "bash":
+                cmd: str = str(input_data.get("command", ""))
+                desc: Any = input_data.get("description", "")
+                if len(cmd) > 50:
+                    cmd = cmd[:50] + "..."
+                event["description"] = f"Tool: {tool} ({status}) - {desc or cmd}"
+            elif tool in ("read", "write"):
+                filepath: str = str(input_data.get("filePath", ""))
+                event["description"] = f"Tool: {tool} ({status}) - {Path(filepath).name}"
+            elif tool == "task":
+                subagent: Any = input_data.get("subagent_type", "")
+                desc = input_data.get("description", "")
+                event["description"] = f"Tool: {tool} ({status}) - {subagent}: {desc}"
+                # Store task subagent details for virtual agent creation
+                if subagent and isinstance(subagent, str) and status == "completed":
+                    event["task_subagent"] = subagent
+                    event["task_output"] = str(state.get("output", ""))
+                    if timed:
+                        event["task_start_ts"] = start
+                        event["task_end_ts"] = end
+                        # Mark as idle period for the calling agent
+                        event["idle_period"] = (start, end)
+            elif tool == "parallel-agents":
+                agent: Any = input_data.get("agent", "")
+                prompts: list[Any] = dig(input_data, "prompts", default=[])
+                event["description"] = f"Tool: {tool} ({status}) - {agent} x{len(prompts)}"
+                # Mark as idle period for the calling agent
+                if timed and status == "completed":
+                    event["idle_period"] = (start, end)
+            else:
+                event["description"] = f"Tool: {tool} ({status})"
 
-            elif event_type == "step_finish":
-                event["description"] = f"Step finished ({part.get('reason', 'unknown')})"
-                cost = part.get("cost", 0)
-                tokens = part.get("tokens", {})
-                if cost:
-                    event["cost"] = cost
-                if tokens:
-                    event["tokens"] = tokens
+            # Extract timing if available
+            if timed:
+                event["duration_ms"] = end - start
 
-            elif event_type == "text":
-                text = part.get("text", "")
-                # Truncate long text
-                if len(text) > 100:
-                    text = text[:100] + "..."
-                event["description"] = f"Text: {text}"
-
-            elif event_type == "tool_use":
-                tool = part.get("tool", "unknown")
-                state = part.get("state", {})
-                status = state.get("status", "unknown")
-                input_data = state.get("input", {})
-
-                # Get tool-specific description
-                if tool == "bash":
-                    cmd = input_data.get("command", "")
-                    desc = input_data.get("description", "")
-                    if len(cmd) > 50:
-                        cmd = cmd[:50] + "..."
-                    event["description"] = f"Tool: {tool} ({status}) - {desc or cmd}"
-                elif tool == "read":
-                    filepath = input_data.get("filePath", "")
-                    event["description"] = f"Tool: {tool} ({status}) - {Path(filepath).name}"
-                elif tool == "write":
-                    filepath = input_data.get("filePath", "")
-                    event["description"] = f"Tool: {tool} ({status}) - {Path(filepath).name}"
-                elif tool == "task":
-                    subagent = input_data.get("subagent_type", "")
-                    desc = input_data.get("description", "")
-                    event["description"] = f"Tool: {tool} ({status}) - {subagent}: {desc}"
-                    # Store task subagent details for virtual agent creation
-                    if subagent and status == "completed":
-                        event["task_subagent"] = subagent
-                        event["task_output"] = state.get("output", "")
-                        task_time = state.get("time", {})
-                        if task_time:
-                            event["task_start_ts"] = task_time.get("start")
-                            event["task_end_ts"] = task_time.get("end")
-                            # Mark as idle period for the calling agent
-                            event["idle_period"] = (task_time.get("start"), task_time.get("end"))
-                elif tool == "parallel-agents":
-                    agent = input_data.get("agent", "")
-                    prompts = input_data.get("prompts", [])
-                    event["description"] = f"Tool: {tool} ({status}) - {agent} x{len(prompts)}"
-                    # Mark as idle period for the calling agent
-                    tool_time = state.get("time", {})
-                    if tool_time and status == "completed":
-                        event["idle_period"] = (tool_time.get("start"), tool_time.get("end"))
-                else:
-                    event["description"] = f"Tool: {tool} ({status})"
-
-                # Extract timing if available
-                time_data = state.get("time", {})
-                if time_data:
-                    start = time_data.get("start")
-                    end = time_data.get("end")
-                    if start and end:
-                        event["duration_ms"] = end - start
-
-            events.append(event)
+        events.append(event)
 
     return events
 
@@ -314,38 +251,32 @@ def build_timeline(
     log_files = sorted(logs_dir.rglob("*.log"))
 
     if not log_files:
-        print(f"No .log files found in {logs_dir}", file=sys.stderr)
+        print(f"No .log files found in {logs_dir}. Fix: wait until the session has started writing logs.",
+              file=sys.stderr)
         return {}
 
     # Parse each log file
     for log_file in log_files:
+        if not log_file.is_file():
+            continue
         events = parse_log_file(log_file)
 
-        # Use relative path from logs_dir as source name
-        rel_path = log_file.relative_to(logs_dir)
-        # For nested files like "modeler-parallel-run-123/instance-1.log", use full path
-        # For top-level files like "main.log", use "main"
-        if len(rel_path.parts) > 1:
-            # Nested: prepend parent dir name for context
-            source_name = f"{rel_path.parent.name}/{rel_path.stem}"
-        else:
-            source_name = rel_path.stem
+        # "main" for main.log; "<run dir>/<stem>" for nested parallel-run logs
+        source = source_name(logs_dir, log_file)
 
         # Check if this log file is complete (only relevant if job is running)
         log_complete: bool = True
         if is_running:
             log_complete = is_log_complete(log_file)
             if not log_complete:
-                running_sources.add(source_name)
+                running_sources.add(source)
 
         # Update source in all events and collect idle periods
         for e in events:
-            e["source"] = source_name
+            e["source"] = source
             # Collect idle periods (when waiting on task/parallel-agents)
             if "idle_period" in e:
-                if source_name not in idle_periods_by_source:
-                    idle_periods_by_source[source_name] = []
-                idle_periods_by_source[source_name].append(e["idle_period"])
+                idle_periods_by_source.setdefault(source, []).append(e["idle_period"])
 
         all_events.extend(events)
 
@@ -368,7 +299,7 @@ def build_timeline(
             # Sum costs
             total_cost = sum(e.get("cost", 0) for e in events)
 
-            file_summaries[source_name] = {
+            file_summaries[source] = {
                 "start": ms_to_datetime(start_time),
                 "end": ms_to_datetime(end_time),
                 "start_ms": start_time,
@@ -378,7 +309,7 @@ def build_timeline(
                 "type_counts": type_counts,
                 "total_cost": total_cost,
                 "is_running": not log_complete,
-                "idle_periods": idle_periods_by_source.get(source_name, []),
+                "idle_periods": idle_periods_by_source.get(source, []),
             }
 
     # Sort all events by timestamp
@@ -403,7 +334,7 @@ def build_timeline(
         if not task["start_ts"] or not task["end_ts"]:
             continue
 
-        source_name = f"{task['name']} (task)"
+        task_source = f"{task['name']} (task)"
         start_ts = task["start_ts"]
         end_ts = task["end_ts"]
         duration = end_ts - start_ts
@@ -419,7 +350,7 @@ def build_timeline(
             "timestamp": start_ts,
             "datetime": ms_to_datetime(start_ts),
             "type": "task_start",
-            "source": source_name,
+            "source": task_source,
             "description": f"Spawned by {task['caller']}",
         }
 
@@ -427,7 +358,7 @@ def build_timeline(
             "timestamp": end_ts,
             "datetime": ms_to_datetime(end_ts),
             "type": "task_finish",
-            "source": source_name,
+            "source": task_source,
             "description": f"Output: {output_preview}" if output_preview else "Completed",
             "duration_ms": duration,
         }
@@ -435,7 +366,7 @@ def build_timeline(
         all_events.extend([start_event, end_event])
 
         # Add file summary for task subagent
-        file_summaries[source_name] = {
+        file_summaries[task_source] = {
             "start": ms_to_datetime(start_ts),
             "end": ms_to_datetime(end_ts),
             "duration_ms": duration,
@@ -471,6 +402,10 @@ def print_timeline(timeline: dict[str, Any]) -> None:
     events = timeline["events"]
     file_summaries = timeline["file_summaries"]
     is_running: bool = timeline.get("is_running", False)
+
+    if not events:
+        print("No timeline events yet (logs hold no complete opencode events).")
+        return
 
     # Print header with status
     print("=" * 80)
@@ -546,7 +481,7 @@ def print_timeline(timeline: dict[str, Any]) -> None:
             if "duration_ms" in e:
                 duration_str = f" [{format_duration(e['duration_ms'])}]"
 
-            print(f"  {time_str} | {e['type']:12} | {e.get('description', '')}{duration_str}")
+            print(printable(f"  {time_str} | {e['type']:12} | {e.get('description', '')}{duration_str}"))
 
     # Print overall summary
     print("\n" + "=" * 80)
@@ -655,7 +590,8 @@ def run_timeline(work_dir: Path | None) -> int:
             base_dir = Path.cwd()
         else:
             print(
-                "Error: No work directory specified and no _opencode_logs in current directory",
+                "Error: No work directory specified and no _opencode_logs in current directory. "
+                "Fix: pass the session work dir, or run from inside it.",
                 file=sys.stderr
             )
             return 1
@@ -663,7 +599,8 @@ def run_timeline(work_dir: Path | None) -> int:
         logs_dir = work_dir / "_opencode_logs"
         base_dir = work_dir
         if not logs_dir.exists():
-            print(f"Error: No _opencode_logs directory found in {work_dir}", file=sys.stderr)
+            print(f"Error: No _opencode_logs directory found in {work_dir}. "
+                  f"Fix: pass a dlab session work dir; it has an _opencode_logs directory.", file=sys.stderr)
             return 1
 
     # Try to find .opencode/agents for task subagent detection

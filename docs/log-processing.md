@@ -6,6 +6,57 @@ This document describes how OpenCode log files are structured and processed by t
 
 OpenCode writes logs as **NDJSON** (newline-delimited JSON). Each line is a complete JSON object representing a single event.
 
+Session logs also contain lines that are not JSON: `main.log` is written with `2>&1 | tee`, so opencode's `--log-level DEBUG` output is mixed in, and parallel instance logs get `[STDERR] ...` chunks from `parallel-agents.ts`. While a session runs, the last line of a log is often only half written.
+
+---
+
+## Reading Logs: `dlab/logs.py`
+
+`dlab/logs.py` is the only code that parses opencode logs (ADR-0002; the ast-grep rule `adr2-log-parse-owner` forbids `json.loads` in `dlab/tui/`, `dlab/timeline.py` and `dlab/observe_cli.py`). The TUI, the timeline and `dlab connect --log/--log-json` all read through it.
+
+| API | Purpose |
+|-----|---------|
+| `LogTail(path, source)` | Incremental reader of one file; `poll()` returns the records completed since the last poll |
+| `SessionTail(logs_dir)` | One `LogTail` per `*.log` under `_opencode_logs/` (new files are picked up on each poll) |
+| `iter_events(path)` | Whole-file read (one `LogTail` poll) |
+| `LogRecord` | `source`, `offset` (byte offset of the line), `generation`, `parsed`, `event` |
+| `Completion` / `is_log_complete(path)` | Whether a log shows a finished run |
+| `event_type`, `event_timestamp`, `dig` | Safe access to fields of events whose shape is not guaranteed |
+| `source_name(logs_dir, path)` | Source name derivation (table below) |
+| `printable(text)` | Escapes control characters before log text is printed to a terminal |
+| `TRANSITIONS` | The reader state machine (below) |
+
+### Guarantees
+
+- **Exactly once, in order.** Each poll reads only the bytes appended since the previous poll. A trailing line without its newline stays buffered and is never delivered until its newline arrives; each complete line is parsed and delivered exactly once, in file order. There is no deduplication by timestamp: distinct events may share a timestamp and are all delivered.
+- **Never crashes on bad input.** A complete line that is not a JSON object (DEBUG output, `[STDERR]` lines, truncated JSON, invalid UTF-8, NUL bytes, a JSON array or scalar, nesting too deep to parse) becomes an explicit event `{"type": "unparsed", "text": ..., "error": ...}` with `parsed = False`. Blank lines produce no event. Lone UTF-16 surrogate escapes (valid JSON, unprintable) are replaced with U+FFFD.
+- **Truncation and replacement.** If the file shrank below the read offset, its inode changed (atomic temp-file + rename), or its first 64 bytes differ from what was read, the tail restarts at offset 0, drops any buffered partial line, and bumps `generation`. The TUI then drops the agent's earlier events. Limitation: an in-place truncate that regrows past the old offset before the next poll with identical first 64 bytes cannot be told apart from an append.
+- JSON objects are delivered as they are; consumers must not assume field types. Use `event_type` (non-empty string or None), `event_timestamp` (plausible integer ms or None) and `dig(event, "part", "state", default={})`.
+
+### Reader state machine
+
+`LogTail.phase` is one of `empty` (no partial line buffered), `partial` (a partial trailing line is buffered) and `reset` (truncation detected, offset back to 0). The allowed moves are `dlab.logs.TRANSITIONS`; the tail raises `ValueError` on any other move.
+
+| From | To | When |
+|------|----|------|
+| `empty` | `partial` | a read ends inside a line |
+| `partial` | `empty` | the buffered line's newline arrives and the line is delivered |
+| `empty`, `partial` | `reset` | the file shrank or was replaced |
+| `reset` | `empty`, `partial` | first read of the new file |
+
+The formal model is `golden/specs/logs/LogTail.tla`: a writer appends lines in arbitrary chunks and may truncate; a reader polls. Its property `ExactlyOnce` says every delivered line is whole, delivered lines are strictly in write order with no repeats, and once the reader has caught up with the current file every complete line in it has been delivered. `LogTail_broken.cfg` lets the reader parse the buffered partial tail (the old TUI watcher's behaviour) and TLC finds the violation. `python -m golden tlc logs` checks both; `tests/golden/g6_observe/test_conformance.py` checks that TLC's reachable `phase` moves equal `TRANSITIONS` and replays TLC traces against a real file and `LogTail`.
+
+---
+
+## Non-interactive Streams: `dlab connect --log` / `--log-json`
+
+Both modes stream every log record of the session (all `*.log` files under `_opencode_logs/`) to stdout, one line per record, each exactly once and in file order per log. Records from different files are grouped per poll, so there is no global order across files.
+
+- `--log-json`: one JSON object per line: `{"source", "offset", "generation", "parsed", "event"}`. Non-ASCII characters are `\u`-escaped, so a line never contains a character that a line splitter could treat as a line break.
+- `--log`: `HH:MM:SS.mmm  source  type  first line of the description` (`--:--:--.---` for events without a timestamp), with control characters escaped.
+
+**When the stream ends:** at the first poll that finds nothing new after `main.log` shows a finished run (see Completion Detection). For a finished session this is a single pass over the logs; for a running session it follows until the run ends. A session whose main log never finishes (for example a killed container) is followed until interrupted with Ctrl-C (exit code 130). Without flags, `dlab connect` opens the TUI.
+
 ### File Organization
 
 ```
@@ -99,7 +150,7 @@ Marks the end of an agent thinking step with cost and token usage.
 
 **TUI Display:** `Step finished ({reason})`
 
-**Completion Detection:** A log is considered complete if the last `step_finish` has `reason: "stop"`.
+**Completion Detection:** A log is considered complete if its last `step_finish` has `reason: "stop"` or `"error"`, or if it contains an `error` event (`dlab.logs.Completion`).
 
 ---
 
@@ -198,6 +249,7 @@ The TUI (`dlab connect`) uses the monokai theme with custom hex colors:
 | `task_start` | Orange `#FD971F` |
 | `task_finish` | Green `#A6E22E` |
 | `error` | Red `#F92672` |
+| `unparsed`, `additional_output` | Comment grey `#75715E` |
 
 Agent indicators use text labels instead of emoji (e.g., `md`, `py`, `csv` for file types in the artifacts pane).
 
@@ -209,6 +261,10 @@ Agent indicators use text labels instead of emoji (e.g., `md`, `py`, `csv` for f
 | `step_finish` | "Step finished ({reason})" |
 | `text` | Raw text rendered as Markdown |
 | `tool_use` | Tool-specific (see below) |
+| `unparsed` | The raw line; consecutive unparsed lines of one agent within one poll are grouped into one entry |
+| `additional_output` | `[output] {json}` for JSON objects without a valid `type` and `timestamp` |
+
+The TUI polls `SessionTail` every 0.5 s. Each agent's running/finished state comes from `Completion` fed with its own events (no re-reading of files). `y` appends the selected event to `$XDG_CACHE_HOME/dlab/clip.txt` (default `~/.cache/dlab/clip.txt`); `f` empties it. `o` opens a file in the default app without a shell (`open` on macOS, `explorer` on Windows, `xdg-open` elsewhere).
 
 ### Tool-Specific Formatting
 
@@ -268,11 +324,13 @@ The `dlab timeline` command builds execution visualizations from logs.
 
 | Function | Purpose |
 |----------|---------|
-| `parse_log_file(path)` | Parse NDJSON, extract events with metadata |
-| `is_log_complete(path)` | Check if last step_finish has `reason="stop"` |
+| `parse_log_file(path)` | Timeline events of one log (via `dlab.logs.iter_events`; `unparsed` lines and objects without a valid `type` and `timestamp` are skipped) |
+| `is_log_complete(path)` | Re-exported from `dlab.logs` |
 | `discover_agents(dir)` | Find agent definitions in `.opencode/agents/*.md` |
 | `build_timeline(logs_dir)` | Construct timeline with Gantt visualization |
 | `natural_sort_key(name)` | Sort: main → tasks → instances → consolidator |
+
+`dlab timeline` can run while a session is writing: half-written lines are ignored, and logs with no complete events yet print `No timeline events yet` instead of failing.
 
 ### Idle Period Tracking
 

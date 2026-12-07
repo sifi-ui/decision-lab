@@ -33,7 +33,7 @@ EVENT_STYLES: dict[str, str] = {
     "task_start": _ORANGE,
     "task_finish": _GREEN,
     "additional_output": _COMMENT,
-    "raw_text": _COMMENT,
+    "unparsed": _COMMENT,
     "error": f"bold {_RED}",
 }
 
