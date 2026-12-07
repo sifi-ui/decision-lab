@@ -2,7 +2,7 @@
   ".claude/CLAUDE.md": "e06825e1eeaf9c7f6f256d6d8de9e6f4ee1b9e68a4c45b961efbdf1707041178",
   ".github/CODEOWNERS": "fbca6b34d01690bd4850193a7debb15a503b13afe2870ee9ae902fce1d166e95",
   ".github/workflows/golden-selftest.yml": "d5d9a912dfc65e6d9d86b5c40a8316b3923589d43b82308b549bd7a2055e4d88",
-  ".github/workflows/golden.yml": "9affed56f1ebd30aeae15244e40462a951add8a7331df45d6b652e69ca1440f6",
+  ".github/workflows/golden.yml": "10de6ba24b36d90e487066c8f2ca7d813933f56670883e072720090ef483e50d",
   ".github/workflows/workflow.yml": "d3fe3ad708d4e97b683cafc370810cb2525ff8da9ba71a30af1de6e4a5124ea0",
   "AGENTS.md": "88b9d6a274a754b65df901dcf8dee3e139f5d85e313799780e748dea6dc9e61c",
   "docs/adr/0001-one-canonical-path.md": "ecc7e0ddfa741691a1274c785a71d48829fd0a994d6dde58d42f79ea26b51326",
