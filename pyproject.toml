@@ -50,7 +50,7 @@ include = ["dlab*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-addopts = "-p golden.pytest_plugin"
+addopts = "-p golden.pytest_plugin --import-mode=importlib"
 testpaths = ["tests", "decision-packs/futurepath/tests"]
 
 [tool.ruff]
