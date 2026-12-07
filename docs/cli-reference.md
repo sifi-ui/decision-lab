@@ -38,6 +38,7 @@ dlab --dpack PATH --data PATH [PATH ...] --prompt TEXT [options]
 | `--continue-dir PATH` | Resume a previous session from this directory |
 | `--rebuild` | Force rebuild Docker image even if cached |
 | `--env-file PATH` | Path to environment file (auto-detected from decision-pack `.env` if not specified) |
+| `--no-sandboxing` | Run opencode locally without Docker (no container isolation) |
 
 ### Environment Variable Forwarding
 
@@ -189,7 +190,7 @@ Creates `opencode/parallel_agents/{name}.yaml` and optionally `opencode/agents/{
 
 ## install
 
-Install a decision-pack as a wrapper script for convenient access.
+Install a decision-pack as a shortcut command.
 
 ```bash
 dlab install PATH [--bin-dir PATH]
@@ -205,7 +206,23 @@ dlab install PATH [--bin-dir PATH]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--bin-dir PATH` | `~/.local/bin` | Directory to install the wrapper script |
+| `--bin-dir PATH` | `~/.local/bin` | Directory to install the wrapper script (created if missing) |
+
+### Behaviour
+
+- The command is named after `cli_name` in `config.yaml`, or the decision-pack `name` if unset. Both must be
+  letters, digits, `-` or `_`, starting with a letter or digit (max 64 chars); `cli_name` may not be `dlab`.
+- The wrapper is a small Python script that runs `dlab --dpack <absolute pack path> <your arguments>`, using the
+  `dlab` found on `PATH` when you run it.
+- Its second line is a marker, `# dlab-install-wrapper v1 for <name>`. `dlab install` only ever writes into
+  `<bin-dir>/<command>` when that slot is empty or holds a file with this marker, so re-installing updates the
+  wrapper. Any other file, symlink or directory there is left untouched and the install fails with exit code 1
+  and a `Fix:` line.
+- The wrapper is written atomically (temp file, then rename): the command is always either the old complete
+  file or the new one.
+- If `--bin-dir` is not an entry of your `PATH`, a note shows the line to add to your shell config.
+- Output starts with the steps taken, for example `Install steps: rendered -> absent -> installed`
+  (`absent`, `owned` or `foreign` slot; `installed` or `refused`).
 
 ### Examples
 
@@ -223,8 +240,13 @@ my-dpack --data ./data --prompt "Analyze this"
 Launch a TUI to monitor running or completed sessions.
 
 ```bash
-dlab connect WORK_DIR
+dlab connect WORK_DIR [--log | --log-json]
 ```
+
+| Option | Description |
+|--------|-------------|
+| `--log` | Reserved for formatted log output; not yet implemented (exits with an error) |
+| `--log-json` | Reserved for raw JSON log output; not yet implemented (exits with an error) |
 
 ### TUI Layout
 
