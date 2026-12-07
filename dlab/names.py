@@ -52,7 +52,10 @@ def container_name(value: object) -> str:
 
 def image_name(value: object) -> str:
     """A Docker image reference (repository[:tag]), lowercase."""
-    return _check("Docker image name", value, IMAGE_NAME, "lowercase repository[/path][:tag] with [a-z0-9._-]")
+    rule: str = "lowercase repository[/path][:tag] with [a-z0-9._-], at most 255 chars"
+    if isinstance(value, str) and len(value) > 255:
+        raise ValueError(f"Invalid Docker image name {value[:40]!r}...: {rule}. Fix: shorten it.")
+    return _check("Docker image name", value, IMAGE_NAME, rule)
 
 
 def hook_script(value: object) -> str:

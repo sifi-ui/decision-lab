@@ -307,8 +307,6 @@ CONFIG_KEYS: frozenset[str] = frozenset({
     "python_lib_name", *BOOL_KEYS,
 })
 MAX_TEXT: int = 2000
-# Docker rejects image references longer than this; dlab.names.image_name has no length cap.
-MAX_IMAGE_REF: int = 255
 EXAMPLE_WORKER: str = "example-worker"
 
 
@@ -459,11 +457,7 @@ def _ident(kind: str, value: object) -> str:
 
 
 def _image(key: str, value: object) -> str:
-    ref: str = names.image_name(value)
-    if len(ref) > MAX_IMAGE_REF:
-        raise ValueError(f"Config key '{key}' is {len(ref)} characters; Docker allows {MAX_IMAGE_REF}. "
-                         f"Fix: use a shorter image reference.")
-    return ref
+    return names.image_name(value)
 
 
 def _mapping(key: str, value: object) -> dict[Any, Any]:

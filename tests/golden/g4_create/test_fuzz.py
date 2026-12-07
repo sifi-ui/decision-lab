@@ -136,7 +136,7 @@ def test_hostile_docker_and_pixi_fields(base: Path, image: str, lib: str, docker
         assert sum(line.startswith("FROM ") for line in dockerfile) == 1
         lib_dir: str = lib or create_dpack.default_python_lib_name("p")
         assert f"COPY {lib_dir}/ /opt/{lib_dir}/" in dockerfile
-        assert len(image) <= create_dpack.MAX_IMAGE_REF and len(docker_name) <= create_dpack.MAX_IMAGE_REF
+        assert len(image) <= 255 and len(docker_name) <= 255
         pixi: str = (pack / "docker" / "pixi.toml").read_text()
         assert pixi.split("\n")[1] == f"name = {json.dumps(docker_name or 'dlab-p')}"
 
