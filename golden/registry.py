@@ -136,7 +136,8 @@ def drift_state() -> dict[str, dict[str, str]]:
 def guard_state() -> dict[str, str]:
     """Current hash of every guard file."""
     globs: list[str] = load()["guard_files"]
-    return {f: _digest([f]) for f in tracked_files() if matches(f, globs)}
+    lock: str = GUARD_LOCK.relative_to(ROOT).as_posix()
+    return {f: _digest([f]) for f in tracked_files() if matches(f, globs) and f != lock}
 
 
 def read_lock(path: Path) -> dict[str, Any]:

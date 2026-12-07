@@ -15,7 +15,7 @@
   "golden/drift.lock.json": "79eaf41782d10c683af1ee0ee0667aba2394b4a487cea116c89379dbb8e585f7",
   "golden/guard.py": "0f2bd332b2188c78adc724ff8b5c9192ebe8152e4ec6c41aea9aa11c9489b25d",
   "golden/pytest_plugin.py": "3c48c1195918ebfa5e41e322824a6afab4afd6e32e6ef0ed6db4ea4a636a8eb7",
-  "golden/registry.py": "1948da27e7e6a0f8a22a1c6b727a4296b4fff3f4f3fa8fb19b174ffdb56ac4f0",
+  "golden/registry.py": "1c03d394dadd2097b2ba42a72a1f7722b3281d888e1ec1fd576c57c870936d95",
   "golden/registry.yaml": "5da7af9ef9d25dcf29ce6662c9b5abf9ce12579c2c45552447a096d3f6a2135f",
   "golden/sabotage.yaml": "06fc6cae60e2362171f31c7aec81ba85d8fd6a578a996226a389777b7b0d5a63",
   "golden/selftest.py": "2462394629564b333b87827e64bb7e94c0d514b42e7f6a6c83622e2439c77778",
