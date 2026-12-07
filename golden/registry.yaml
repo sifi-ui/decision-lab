@@ -33,6 +33,7 @@ guard_files:
   - tests/golden/conftest.py
   - pyproject.toml
   - AGENTS.md
+  - .claude/CLAUDE.md
   - docs/adr/**
 
 # Example decision-packs: not user journeys of dlab itself, so not run by CI or scanned by the guard.

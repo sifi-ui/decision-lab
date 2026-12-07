@@ -1,0 +1,7 @@
+id: adr3-no-mocks
+valid:
+  - "import subprocess"
+invalid:
+  - "from unittest.mock import patch"
+  - "from unittest import mock"
+  - "import unittest.mock"

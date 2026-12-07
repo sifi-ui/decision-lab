@@ -1,0 +1,12 @@
+id: adr3-no-mocks
+language: python
+severity: error
+message: "Tests use real implementations, not mocks (ADR-0003: a proof against a mock proves nothing about the code). Fix: use a real subprocess, a real temp dir, or the fake opencode executable in tests/golden/fakes/."
+rule:
+  any:
+    - pattern: from unittest.mock import $$$
+    - pattern: from unittest import mock
+    - pattern: import unittest.mock
+    - pattern: from mock import $$$
+    - pattern: import mock
+files: ["tests/**/*.py", "decision-packs/futurepath/**/*.py", "golden/**/*.py"]

@@ -8,3 +8,4 @@
 /tests/golden/conftest.py @sifi-ui
 /AGENTS.md               @sifi-ui
 /docs/adr/               @sifi-ui
+/.claude/CLAUDE.md       @sifi-ui
