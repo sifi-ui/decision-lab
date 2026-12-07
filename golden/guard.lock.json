@@ -18,7 +18,7 @@
   "golden/registry.py": "1c03d394dadd2097b2ba42a72a1f7722b3281d888e1ec1fd576c57c870936d95",
   "golden/registry.yaml": "5da7af9ef9d25dcf29ce6662c9b5abf9ce12579c2c45552447a096d3f6a2135f",
   "golden/sabotage.yaml": "06fc6cae60e2362171f31c7aec81ba85d8fd6a578a996226a389777b7b0d5a63",
-  "golden/selftest.py": "2462394629564b333b87827e64bb7e94c0d514b42e7f6a6c83622e2439c77778",
+  "golden/selftest.py": "43281211e7dc832872104c3dc1ed6f833e8dc2dab81b1fd9c4a72ccfb6831f56",
   "golden/specs/benchmark/Benchmark.cfg": "b69f80553e572bf216901d5753bbc85e9a6dee6ee5b7aa9829c14db73656a14e",
   "golden/specs/benchmark/Benchmark.tla": "03e34682b0eb7aba62ff0fe75ce46f1915681a0d2367452a1962aadc3ae04067",
   "golden/specs/benchmark/Benchmark_broken.cfg": "f7db1974872f3675b7a707a92c833546b0cc66623107532e72cce4e1eecc6487",

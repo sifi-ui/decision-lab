@@ -48,8 +48,13 @@ def _golden(tree: Path, *args: str) -> tuple[int, float, str]:
 
 
 def _caught_by(output: str) -> str:
-    for marker, stage in (("FAIL spec", "TLC"), ("[guard-edited]", "guard lock"), ("FAIL ", "structural"),
-                          ("failed", "tests"), ("error", "tests")):
+    """Name the first check that failed, in the order ``golden ci`` runs them."""
+    for marker, stage in (("[lint-disable-comment]", "guard: disable comment"),
+                          ("[skipped-test]", "guard: skipped test"), ("[bypass-flag]", "guard: bypass flag"),
+                          ("[guard-edited]", "guard lock"), ("code it models changed", "drift lock"),
+                          ("broken variant", "TLC broken twin"), ("TLC found an error", "TLC"),
+                          ("FAIL ", "registry"), ("ERROR collecting", "tests (collection)"),
+                          (" failed", "tests"), (" error", "tests")):
         if marker in output:
             return stage
     return "?"
