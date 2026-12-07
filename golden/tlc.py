@@ -64,7 +64,7 @@ def run(tla: Path, cfg: Path, dot: Path | None = None) -> TLCResult:
     with tempfile.TemporaryDirectory(prefix="golden-tlc-") as meta:
         cmd: list[str] = ["java", "-XX:+UseParallelGC", "-cp", str(jar()), "tlc2.TLC",
                           "-config", str(cfg.resolve()), "-workers", "1", "-nowarning",
-                          "-metadir", meta, "-cleanup"]
+                          "-metadir", meta, "-cleanup", "-noGenerateSpecTE"]
         if dot is not None:
             cmd += ["-dump", "dot,actionlabels", str(dot.with_suffix(""))]
         cmd.append(tla.stem)
