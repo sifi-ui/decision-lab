@@ -1,0 +1,41 @@
+{
+ "title": "FuturePath Lab",
+ "eyebrow": "FuturePath · test → hill-climb → deliver",
+ "lede": "The 2024 FuturePath framework treated as a hypothesis and tested against cases drawn from Chinese institutional research, African political economy and the Huang–Li debate. Each case records the mechanism a competent review must surface and the naive conclusion it must avoid. A hill-climber searches a pool of candidate diagnostic probes. Results are checked on held-out cases before the final framework is fitted.",
+ "score_labels": {
+  "baseline": "Mechanisms the seed framework surfaces, all {n_cases} cases",
+  "final": "Mechanisms the climbed framework surfaces ({n_probes} probes)",
+  "heldout": "Held-out coverage when fitted on the {n_train} train cases only",
+  "composite": "Composite score (coverage, links, pillars, validity, parsimony)"
+ },
+ "legend_add": "probe added",
+ "legend_remove": "probe removed",
+ "heldout_missed": "No training case required these mechanisms, so the climber never paid for them.",
+ "heldout_advice": "A framework tuned on the failures it already knows under-weights the ones it has not met. Grow the benchmark with cases chosen to break the current framework.",
+ "heldout_none_missed": "The held-out cases are not hard enough yet; add cases chosen to break it.",
+ "heldout_gate": "Moves on the training cases are kept only if held-out coverage does not drop.",
+ "undetectable": "The pool needs new probes before the climber can cover these.",
+ "framework_intro": "Each probe is typed as evidence, inference or value, which keeps what the evidence shows separate from what we infer and what we value. Each probe is tied to a link in the Conversion Framework. Inference probes must state what would prove them wrong. Dashed cards are seed questions that survived only because they cover a pillar or link.",
+ "seed_basis": "Seed component, kept for pillar and link coverage; it detects few mechanisms.",
+ "empty_pillar": "No probe selected. This pillar is a gap in the benchmark, not evidence that it doesn't matter.",
+ "reasons": {
+  "invalid": "Unfalsifiable or untyped: it names no condition under which it would be wrong, so it counts for nothing.",
+  "empty": "No diagnostic content: it surfaces none of the benchmark mechanisms.",
+  "redundant": "Redundant under the current benchmark: probes already selected cover all of its mechanisms.",
+  "other": "Not selected."
+ },
+ "redundancy_note": "Redundancy here only means redundant for this benchmark: another probe carries the same tag. That is a weakness of a tag-based evaluator, and it is listed below.",
+ "limits": [
+  ["The evaluator checks coverage, not correctness.", "Mechanism tags on cases and probes are hand-assigned from the sources. A probe gets credit for naming a mechanism, not for producing a right verdict on real data."],
+  ["Weights are judgements.", "Coverage carries most of the score. The rest goes to Conversion-link coverage, pillar coverage, falsifiability and a small per-probe parsimony cost. Change them in lab.py and rerun."],
+  ["Set-cover bias.", "Steepest ascent with a parsimony cost picks the smallest set of probes that covers the tags. Probes that matter for reasons the tags don't capture can be dropped."],
+  ["The held-out split also gates the climb.", "A move is vetoed if it lowers held-out coverage, so held-out coverage is not an untouched estimate."]
+ ],
+ "illustrative_limit": "Illustrative held-out cases test reasoning, not empirical fit:",
+ "next_steps": [
+  "Add adversarial cases that break the current framework: African budget-execution data, a Chinese local-debt restructuring, a decentralisation reversal.",
+  "Swap tag matching for a judged run. Apply the framework to a real case file and score its verdict against an expert panel or an LLM judge with a fixed rubric.",
+  "Report leave-one-case-out generalisation instead of a single split.",
+  "Let probes earn credit for the trap they defuse, not only for the mechanism they name."
+ ]
+}

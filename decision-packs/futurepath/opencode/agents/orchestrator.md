@@ -40,6 +40,7 @@ Keep `review/plan.md` updated throughout: the steps done, the parallel runs laun
 Read every file in `data/`. Write `review/00-inventory.md` with one row per document: title, date, author, institutional position (see the skill), and whether it was fully readable. End with a section on **absent voices**: which positions have no document of their own.
 
 ### Step 2: Fit the current framework
+The lab commands and their options are listed in the `futurepath-method` skill.
 ```bash
 python -m futurepath_lib.lab run --out lab/baseline
 python -m futurepath_lib.lab vocab > lab/vocab.txt
