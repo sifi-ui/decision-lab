@@ -13,15 +13,15 @@ import pytest
 from dlab.config import load_dpack_config
 from dlab.parallel_tool import PARALLEL_AGENTS_SOURCE
 from dlab.session import (
-    copy_data_to_workdir,
+    TRANSITIONS,
+    Status,
+    advance,
     copy_data_paths_to_workdir,
+    copy_data_to_workdir,
     copy_hook_scripts,
     copy_opencode_config,
     create_session,
     get_next_sequence_number,
-    TRANSITIONS,
-    Status,
-    advance,
     load_state,
     recover_if_crashed,
     save_state,

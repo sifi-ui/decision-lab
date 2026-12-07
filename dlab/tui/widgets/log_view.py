@@ -5,15 +5,15 @@ Displays formatted log events for the selected agent with
 real-time updates and expand/collapse functionality.
 """
 
-from textual.widgets import Static
-from textual.containers import VerticalScroll, Horizontal
-from textual.reactive import reactive
-from rich.text import Text
-from rich.markdown import Markdown
 from rich.console import Group
+from rich.markdown import Markdown
+from rich.text import Text
+from textual.containers import Horizontal, VerticalScroll
+from textual.css.query import NoMatches
+from textual.reactive import reactive
+from textual.widgets import Static
 
 from dlab.tui.models import LogEvent
-
 
 # Monokai-native color palette
 _CYAN: str = "#66D9EF"
@@ -279,17 +279,17 @@ class LogEventWidget(Horizontal):
         """Update description collapsed state."""
         try:
             desc = self.query_one(LogEventDescription)
-            desc.set_collapsed(value)
-        except Exception:
-            pass
+        except NoMatches:
+            return
+        desc.set_collapsed(value)
 
     def watch_is_selected(self, value: bool) -> None:
         """Update prefix selected state."""
         try:
             prefix = self.query_one(LogEventPrefix)
-            prefix.set_selected(value)
-        except Exception:
-            pass
+        except NoMatches:
+            return
+        prefix.set_selected(value)
 
     def toggle_collapse(self) -> None:
         """Toggle collapsed state."""

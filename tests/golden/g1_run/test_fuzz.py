@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 
 from dlab import envfile, names
 from dlab.cli import create_parser
-from dlab.config import load_dpack_config
+from dlab.config import DEFAULT_MODEL, load_dpack_config
 from dlab.local import build_local_env, build_local_prompt, opencode_argv
 from dlab.run import _read_inputs, cmd_run
 from dlab.session import copy_hook_scripts
@@ -68,7 +68,8 @@ def test_config_names_rejected_or_strict(field: str, value: str) -> None:
     if config is not None:
         check = {"name": names.dpack_name, "docker_image_name": names.image_name,
                  "default_model": names.model_id}[field]
-        assert check(config[field]) == value
+        expected: str = DEFAULT_MODEL if field == "default_model" and not value else value
+        assert check(config[field]) == expected
 
 
 @pytest.mark.golden("G1")

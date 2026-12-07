@@ -5,15 +5,14 @@ score bounds, and that report.html is well-formed and inert even when result.jso
 carries hostile ids.
 """
 import json
-from itertools import pairwise
 import os
 import subprocess
 import sys
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
-
 from futurepath_lib import lab
 
 pytestmark = [pytest.mark.golden("G7"), pytest.mark.requires("java")]

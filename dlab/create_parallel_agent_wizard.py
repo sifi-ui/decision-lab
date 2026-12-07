@@ -13,6 +13,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.markup import escape
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -22,10 +23,9 @@ from textual.widgets import (
     OptionList,
     TextArea,
 )
-from textual.markup import escape
 from textual.widgets.option_list import Option
 
-from dlab import fs_atomic, names
+from dlab import fs_atomic, names, parallel_config
 from dlab.config import DEFAULT_MODEL, load_dpack_config
 from dlab.create_dpack import (
     DEFAULT_SUFFIX_PROMPT,
@@ -34,7 +34,6 @@ from dlab.create_dpack import (
     filter_models,
     get_model_list,
     refresh_model_list,
-    render_parallel_yaml,
     worker_agent_md,
 )
 from dlab.create_dpack_wizard import DpackCheckbox, FormScroll
@@ -401,7 +400,7 @@ class ParallelAgentScreen(Screen):
         if failure_behavior == "retry":
             cfg["max_retries"] = int(retries_str or "2")
         try:
-            yaml_content: str = render_parallel_yaml(cfg)
+            yaml_content: str = parallel_config.render_yaml(cfg)
         except ValueError as e:
             error_label.update(f"[red]{escape(str(e))}[/red]")
             return

@@ -1035,25 +1035,6 @@ Create a consolidated comparison highlighting:
 Present facts only — the orchestrator will make the final decision."""
 
 
-def render_parallel_yaml(cfg: dict[str, Any]) -> str:
-    """
-    Render a parallel agent config with dlab.parallel_config.render_yaml and prove it re-reads.
-
-    render_yaml dumps with allow_unicode=True, so a few code points (e.g. U+0085) do not
-    survive a round trip; such text is refused instead of being written altered.
-
-    Raises
-    ------
-    ValueError
-        If the config is invalid, or would not load back exactly as given.
-    """
-    text: str = parallel_config.render_yaml(cfg)
-    if yaml.safe_load(text) != parallel_config.validate(cfg):
-        raise ValueError("The parallel agent text contains characters YAML cannot store unchanged "
-                         "(such as U+0085 or U+2028). Fix: remove those characters.")
-    return text
-
-
 def example_parallel_config(default_model: str) -> dict[str, Any]:
     """The example-worker parallel agent config (rendered by parallel_config.render_yaml)."""
     return {
@@ -1303,7 +1284,7 @@ def _build_tree(root: Path, config: dict[str, Any], history: list[str],
         pa_dir: Path = opencode_dir / "parallel_agents"
         pa_dir.mkdir()
         (pa_dir / f"{EXAMPLE_WORKER}.yaml").write_text(
-            render_parallel_yaml(example_parallel_config(config["default_model"])))
+            parallel_config.render_yaml(example_parallel_config(config["default_model"])))
 
     if skeletons["tools"]:
         progress("Creating tool templates...")

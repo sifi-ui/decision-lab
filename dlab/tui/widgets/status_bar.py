@@ -2,9 +2,9 @@
 Bottom status bar showing session status, cost, duration.
 """
 
-from textual.widgets import Static
-from textual.reactive import reactive
 from rich.text import Text
+from textual.reactive import reactive
+from textual.widgets import Static
 
 
 def format_duration(seconds: float) -> str:

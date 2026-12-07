@@ -7,20 +7,19 @@ import os
 from pathlib import Path
 
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Header, Footer, Static, TabbedContent, TabPane
 from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
 from textual.timer import Timer
+from textual.widgets import Footer, Header, Static, TabbedContent, TabPane
 
-from dlab.tui.widgets.agent_list import AgentSelector
-from dlab.tui.widgets.log_view import LogView
-from dlab.tui.widgets.status_bar import StatusBar
-from dlab.tui.widgets.artifacts_pane import ArtifactList, FileViewer
-from dlab.tui.widgets.search_popup import SearchPopup
 from dlab.logs import UNPARSED, LogRecord, SessionTail, event_timestamp, iter_events
-from dlab.tui.models import SessionState, LogEvent
 from dlab.timeline import discover_agents
-
+from dlab.tui.models import LogEvent, SessionState
+from dlab.tui.widgets.agent_list import AgentSelector
+from dlab.tui.widgets.artifacts_pane import ArtifactList, FileViewer
+from dlab.tui.widgets.log_view import LogView
+from dlab.tui.widgets.search_popup import SearchPopup
+from dlab.tui.widgets.status_bar import StatusBar
 
 CLIP_SEPARATOR: str = "\n\n---\n\n"
 

@@ -13,6 +13,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
+from textual.markup import escape
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -22,7 +23,6 @@ from textual.widgets import (
     OptionList,
     Static,
 )
-from textual.markup import escape
 from textual.widgets.option_list import Option
 
 from dlab.config import DEFAULT_MODEL
@@ -1044,7 +1044,7 @@ class SkillSearchScreen(Screen):
             results: list[dict[str, Any]] = ask_skills(query)
             self._results = results
             self.app.call_from_thread(self._display_results, results)
-        except Exception as e:
+        except MODEL_FETCH_ERRORS as e:
             self.app.call_from_thread(status.update, f"[red]Error: {e}[/red]")
 
     def _display_results(self, results: list[dict[str, Any]]) -> None:
@@ -1334,7 +1334,7 @@ class SummaryScreen(Screen):
         try:
             dpack_path: Path = generate_dpack(output_dir, dict(state), on_progress=_on_progress)
             self.app.call_from_thread(self._on_create_success, dpack_path)
-        except Exception as e:
+        except (ValueError, OSError) as e:
             self.app.call_from_thread(self._on_create_error, str(e))
 
     def _on_create_success(self, dpack_path: Path) -> None:

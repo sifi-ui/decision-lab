@@ -20,7 +20,6 @@ from pathlib import Path
 from dlab import envfile
 from dlab.create_dpack import KNOWN_PROVIDER_ENVS, get_model_list, get_provider_env_vars
 
-
 # Matches provider/model-name patterns (e.g. "anthropic/claude-sonnet-4-5")
 # Negative lookahead (?!/) excludes file paths like "opencode/agents/foo.md"
 _MODEL_PATTERN: re.Pattern[str] = re.compile(

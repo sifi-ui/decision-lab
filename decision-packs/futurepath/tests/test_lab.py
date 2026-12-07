@@ -1,9 +1,9 @@
 import json
-from itertools import pairwise
 import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import pairwise
 from pathlib import Path
 
 from futurepath_lib import lab

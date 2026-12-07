@@ -22,7 +22,6 @@ from dlab.fs_atomic import remove_owned, replace_dir, write_text
 from dlab.model_fallback import process_opencode_dir
 from dlab.parallel_tool import PARALLEL_AGENTS_SOURCE
 
-
 STATE_FILE: str = ".state.json"
 LOGS_DIR: str = "_opencode_logs"
 

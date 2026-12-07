@@ -6,10 +6,10 @@ Displays list of agents/sources with status indicators.
 
 import re
 
-from textual.widgets import ListView, ListItem, Static
-from textual.reactive import reactive
-from textual.message import Message
 from rich.text import Text
+from textual.message import Message
+from textual.reactive import reactive
+from textual.widgets import ListItem, ListView, Static
 
 
 def shorten_agent_name(name: str) -> str:

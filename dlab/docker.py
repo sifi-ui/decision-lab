@@ -18,7 +18,6 @@ from typing import Callable
 from dlab import names
 from dlab.local import opencode_argv, run_logged
 
-
 # Template for the wrapper Dockerfile that adds opencode to the base image
 # Dependencies:
 #   - git: version control (used by coding agents)

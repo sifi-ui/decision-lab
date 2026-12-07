@@ -4,7 +4,6 @@ import shlex
 from pathlib import Path
 
 import pytest
-
 from futurepath_lib import lab
 
 PACK: Path = Path(lab.__file__).resolve().parents[2]

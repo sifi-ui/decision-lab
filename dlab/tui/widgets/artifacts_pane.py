@@ -13,12 +13,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from textual.widgets import ListView, ListItem, Static, DataTable
-from textual.containers import VerticalScroll
-from textual.message import Message
-from rich.text import Text
 from rich.markdown import Markdown
 from rich.syntax import Syntax
+from rich.text import Text
+from textual.containers import VerticalScroll
+from textual.message import Message
+from textual.widgets import DataTable, ListItem, ListView, Static
 
 
 def open_in_default_app(path: Path) -> None:
@@ -364,7 +364,7 @@ class FileViewer(VerticalScroll, can_focus=True):
         # Read text content
         try:
             content = path.read_text(encoding="utf-8", errors="replace")
-        except Exception as e:
+        except OSError as e:
             self.mount(Static(Text(f"Error reading file: {e}", style="red")))
             return
 
@@ -455,10 +455,8 @@ class ImageDisplay(Static):
 
             with Image.open(self._path) as img:
                 dimensions = f"{img.width} x {img.height} px"
-        except ImportError:
-            pass
-        except Exception:
-            pass
+        except (ImportError, OSError, ValueError):
+            dimensions = ""
 
         text = Text()
         text.append(f"{self._path.name}\n\n", style="bold")

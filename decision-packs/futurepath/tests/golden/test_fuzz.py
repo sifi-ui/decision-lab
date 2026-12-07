@@ -15,10 +15,9 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from futurepath_lib import lab, render_html
 from hypothesis import given, settings
 from hypothesis import strategies as st
-
-from futurepath_lib import lab, render_html
 
 pytestmark = pytest.mark.golden("G7")
 

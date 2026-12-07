@@ -7,8 +7,8 @@ and no process outlived the run.
 """
 import json
 import re
-from itertools import pairwise
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 

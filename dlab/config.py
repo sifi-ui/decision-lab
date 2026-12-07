@@ -9,7 +9,6 @@ import yaml
 
 from dlab import names
 
-
 REQUIRED_DIRS: list[str] = ["docker", "opencode"]
 REQUIRED_FILES: list[str] = ["config.yaml"]
 CONFIG_KEYS: list[str] = ["name", "description", "docker_image_name", "default_model"]
@@ -128,6 +127,9 @@ def load_dpack_config(config_dir: str) -> dict[str, Any]:
     config: dict[str, Any] = load_config_yaml(config_dir_str)
     names.dpack_name(config["name"])
     names.image_name(config["docker_image_name"])
+    if not config["default_model"]:
+        config["default_model"] = DEFAULT_MODEL
+    names.model_id(config["default_model"])
     # default_model is validated where it is used (dlab.run, dlab.local.opencode_argv):
     # other tools load decision-packs that are still being edited.
 

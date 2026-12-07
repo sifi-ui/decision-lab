@@ -6,7 +6,6 @@ from pathlib import Path
 
 from rich.console import Console
 
-
 # Note: Console must be created per-call (not module-level) so pytest capsys
 # can capture output. Use _make_console() in command functions.
 

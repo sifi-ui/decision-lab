@@ -6,15 +6,14 @@ from typing import Any
 
 import pytest
 import yaml
-
 from textual.widgets import Button, Checkbox, Input, OptionList
 
 from dlab import parallel_config
 from dlab.config import DEFAULT_MODEL
 from dlab.create_parallel_agent_wizard import (
+    _NEW_AGENT_ID,
     CreateParallelAgentApp,
     ParallelAgentScreen,
-    _NEW_AGENT_ID,
 )
 
 PAUSE: float = 0.3
@@ -84,7 +83,7 @@ class TestParallelAgentScreen:
     async def test_new_agent_fields_shown_when_no_agents(self, tmp_path: Path) -> None:
         """When no existing agents (besides default), new agent fields shown."""
         (tmp_path / "config.yaml").write_text(
-            "name: t\ndescription: t\ndocker_image_name: t\ndefault_model: m\n"
+            "name: t\ndescription: t\ndocker_image_name: t\ndefault_model: a/m\n"
         )
         (tmp_path / "docker").mkdir()
         (tmp_path / "docker" / "Dockerfile").write_text("FROM python:3.11-slim\n")
@@ -103,7 +102,7 @@ class TestParallelAgentScreen:
     async def test_empty_name_blocked_for_new_agent(self, tmp_path: Path) -> None:
         """When 'New agent...' is selected and name is empty, creation is blocked."""
         (tmp_path / "config.yaml").write_text(
-            "name: t\ndescription: t\ndocker_image_name: t\ndefault_model: m\n"
+            "name: t\ndescription: t\ndocker_image_name: t\ndefault_model: a/m\n"
         )
         (tmp_path / "docker").mkdir()
         (tmp_path / "docker" / "Dockerfile").write_text("FROM python:3.11-slim\n")

@@ -8,8 +8,8 @@ import re
 from pathlib import Path
 
 import pytest
-
 from futurepath_lib import lab
+
 from golden import tlc
 
 pytestmark = [pytest.mark.golden("G7"), pytest.mark.requires("java")]

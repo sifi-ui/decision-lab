@@ -6,8 +6,8 @@ and searches the current view (logs or file content).
 """
 
 from textual.containers import Horizontal
-from textual.widgets import Input, Static
 from textual.message import Message
+from textual.widgets import Input, Static
 
 
 class SearchPopup(Horizontal):

@@ -9,8 +9,8 @@ import pytest
 import yaml
 
 from dlab.config import (
-    load_config_yaml,
     list_config_issues,
+    load_config_yaml,
     load_dpack_config,
 )
 

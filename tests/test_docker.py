@@ -20,7 +20,6 @@ from dlab.docker import (
 from dlab.hooks import hook_command
 from dlab.local import opencode_argv
 
-
 TEST_IMAGE_NAME: str = "dlab-test-image"
 TEST_CONTAINER_NAME: str = "dlab-test-container"
 

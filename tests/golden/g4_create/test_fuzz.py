@@ -258,7 +258,7 @@ def test_parallel_wizard_prompts_round_trip(base: Path, desc: str, suffix: str, 
                            "subagent_suffix_prompt": suffix,
                            "summarizer_prompt": f"{summary}\n{{summary_paths}}"}
     try:
-        text: str = create_dpack.render_parallel_yaml(cfg)
+        text: str = parallel_config.render_yaml(cfg)
     except ValueError as e:
         assert "Fix:" in str(e)
         return
