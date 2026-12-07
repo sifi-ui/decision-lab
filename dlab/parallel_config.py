@@ -1,9 +1,12 @@
 """The one owner of parallel agent configuration: load, validate, apply defaults, render.
 
 Fields, types and defaults come from ``dlab/data/parallel_agent.schema.json``, which is
-also embedded into the TypeScript parallel-agents tool. Nothing else defines them.
+also embedded into the TypeScript parallel-agents tool. Nothing else defines them. The
+same file holds the per-instance run states of the tool (``instance_states``), exposed
+here as ``TRANSITIONS`` for the conformance test against ``golden/specs/parallel``.
 """
 import json
+import math
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -14,6 +17,24 @@ from dlab import names
 
 SCHEMA: dict[str, Any] = json.loads(files("dlab.data").joinpath("parallel_agent.schema.json").read_text())
 FIELDS: dict[str, dict[str, Any]] = SCHEMA["fields"]
+INITIAL_STATE: str = SCHEMA["instance_states"]["initial"]
+TERMINAL_STATES: frozenset[str] = frozenset(SCHEMA["instance_states"]["terminal"])
+TRANSITIONS: frozenset[tuple[str, str]] = frozenset(
+    (a, b) for a, b in SCHEMA["instance_states"]["transitions"])
+
+
+def check_transition(before: str, after: str) -> None:
+    """Refuse an instance status change the run state machine does not allow.
+
+    Raises
+    ------
+    ValueError
+        If ``(before, after)`` is not in ``TRANSITIONS``.
+    """
+    if (before, after) not in TRANSITIONS:
+        raise ValueError(f"Illegal parallel instance transition {before!r} -> {after!r}. "
+                         f"Fix: only the moves in instance_states.transitions of "
+                         f"parallel_agent.schema.json are allowed.")
 
 
 def _check_field(key: str, spec: dict[str, Any], value: Any) -> Any:
@@ -33,6 +54,12 @@ def _check_field(key: str, spec: dict[str, Any], value: Any) -> Any:
             raise ValueError(f"{where} must be an integer from {spec['min']} to {spec['max']}, got {value!r}. "
                              f"Fix: set a whole number in that range.")
         return value
+    if kind == "number":
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or not spec["min"] <= value <= spec["max"]):
+            raise ValueError(f"{where} must be a number from {spec['min']} to {spec['max']}, got {value!r}. "
+                             f"Fix: set a number in that range.")
+        return value
     if kind == "enum":
         if value not in spec["values"]:
             raise ValueError(f"{where} must be one of {spec['values']}, got {value!r}. Fix: use one of those values.")
@@ -41,11 +68,15 @@ def _check_field(key: str, spec: dict[str, Any], value: Any) -> Any:
         if not isinstance(value, str) or len(value) > spec.get("max_length", 10**6):
             raise ValueError(f"{where} must be text of at most {spec.get('max_length')} characters. "
                              f"Fix: shorten it or quote it as a YAML string.")
+        if "\x00" in value:
+            raise ValueError(f"{where} contains a NUL character, which cannot be passed to opencode. "
+                             f"Fix: remove the NUL character.")
         if spec.get("placeholder") and value and spec["placeholder"] not in value:
             raise ValueError(f"{where} must contain {spec['placeholder']}. Fix: add the placeholder where "
                              f"the summary file list should go.")
         return value
-    raise ValueError(f"schema type {kind!r} unknown")
+    raise ValueError(f"schema type {kind!r} of field '{key}' is unknown. "
+                     f"Fix: use a type parallel_config._check_field handles in parallel_agent.schema.json.")
 
 
 def validate(raw: object) -> dict[str, Any]:
@@ -83,7 +114,22 @@ def load(path: Path) -> dict[str, Any]:
 
 
 def render_yaml(cfg: dict[str, Any]) -> str:
-    """Render a validated config as YAML (safe for any string content)."""
+    """Render a validated config as YAML (safe for any string content).
+
+    PyYAML writes some characters (e.g. NEL, U+0085) raw when ``allow_unicode`` is on, and they
+    read back as line breaks. The readable rendering is used only when it parses back to the
+    same config; otherwise every non-ASCII character is escaped.
+
+    Raises
+    ------
+    ValueError
+        If the config is invalid, or no rendering reads back identically.
+    """
     clean: dict[str, Any] = validate(cfg)
     ordered: dict[str, Any] = {k: clean[k] for k in FIELDS if k in clean}
-    return yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, width=100)
+    for allow_unicode in (True, False):
+        text: str = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=allow_unicode, width=100)
+        if yaml.safe_load(text) == ordered:
+            return text
+    raise ValueError("Parallel agent config cannot be written as YAML that reads back unchanged. "
+                     "Fix: remove unusual control characters from its text fields.")

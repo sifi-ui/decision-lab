@@ -1,11 +1,11 @@
 {
-  "$comment": "The one source of truth for parallel agent YAML (opencode/parallel_agents/<name>.yaml). Read by dlab/parallel_config.py (Python) and embedded into the parallel-agents tool (TypeScript) by dlab/parallel_tool.py. Change fields and defaults only here.",
+  "$comment": "The one source of truth for parallel agent YAML (opencode/parallel_agents/<name>.yaml) and for the per-instance run states of the parallel-agents tool. Read by dlab/parallel_config.py (Python) and embedded into the parallel-agents tool (TypeScript) by dlab/parallel_tool.py. Change fields, defaults and states only here; golden/specs/parallel/Parallel.tla models instance_states.",
   "fields": {
     "name": {"type": "agent_name", "required": true},
     "description": {"type": "string", "required": true, "max_length": 500},
     "default_model": {"type": "model_id", "required": true},
     "instance_models": {"type": "model_id_list", "required": false, "max_items": 32},
-    "timeout_minutes": {"type": "int", "required": false, "default": 60, "min": 1, "max": 1440},
+    "timeout_minutes": {"type": "number", "required": false, "default": 60, "min": 0.05, "max": 1440},
     "failure_behavior": {"type": "enum", "required": false, "default": "continue", "values": ["continue", "fail_fast", "retry"]},
     "max_retries": {"type": "int", "required": false, "default": 2, "min": 0, "max": 5},
     "max_instances": {"type": "int", "required": false, "default": 5, "min": 1, "max": 32},
@@ -13,5 +13,18 @@
     "subagent_suffix_prompt": {"type": "string", "required": false, "default": "", "max_length": 20000},
     "summarizer_prompt": {"type": "string", "required": false, "default": "", "max_length": 20000, "placeholder": "{summary_paths}"},
     "summarizer_model": {"type": "model_id", "required": false}
+  },
+  "instance_states": {
+    "initial": "pending",
+    "terminal": ["succeeded", "failed", "timed_out"],
+    "transitions": [
+      ["pending", "running"],
+      ["pending", "failed"],
+      ["running", "succeeded"],
+      ["running", "failed"],
+      ["running", "timed_out"],
+      ["running", "retrying"],
+      ["retrying", "running"]
+    ]
   }
 }
