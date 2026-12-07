@@ -13,10 +13,13 @@ from pathlib import Path
 
 JAR_URL: str = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
 JAR_SHA256: str = "28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b"
+# TLC 1.8.0 phrasings: "Invariant X is violated", "Action property X is violated",
+# "Temporal property X was violated", "Temporal properties were violated" (unnamed).
 VIOLATION_RE: re.Pattern[str] = re.compile(
-    r"Error: (?:Invariant|Action property|Temporal properties were|Property) ?(\w*) (?:is )?violated")
-NODE_RE: re.Pattern[str] = re.compile(r'^(-?\d+) \[label="(.*?)"(?:,|\])')
-EDGE_RE: re.Pattern[str] = re.compile(r'^(-?\d+) -> (-?\d+)(?: \[label="([^"]*)")?')
+    r"Error: (?:(?:Invariant|Action property|Property) (\w+) is violated"
+    r"|Temporal property (\w+) was violated|Temporal properties were violated)")
+NODE_RE: re.Pattern[str] = re.compile(r'^(-?\d+) \[label="((?:[^"\\]|\\.)*)"')
+EDGE_RE: re.Pattern[str] = re.compile(r'^(-?\d+) -> (-?\d+)(?: \[label="((?:[^"\\]|\\.)*)")?')
 
 
 @dataclass
@@ -70,7 +73,7 @@ def run(tla: Path, cfg: Path, dot: Path | None = None) -> TLCResult:
         cmd.append(tla.stem)
         proc = subprocess.run(cmd, cwd=tla.parent, capture_output=True, text=True, timeout=900)
     out: str = proc.stdout + proc.stderr
-    return TLCResult(proc.returncode, out, [m or "deadlock" for m in VIOLATION_RE.findall(out)]
+    return TLCResult(proc.returncode, out, [a or b or "temporal" for a, b in VIOLATION_RE.findall(out)]
                      + (["Deadlock"] if "Error: Deadlock reached" in out else []))
 
 
