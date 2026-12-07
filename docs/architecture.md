@@ -66,21 +66,24 @@ dlab timeline [work-dir]
 
 ## Modules (in `dlab/`)
 
-- `cli.py` - CLI with argparse, subcommands, Rich output
-- `config.py` - decision-pack config loading and validation
-- `session.py` - Session creation and state management
-- `docker.py` - Docker image building and container lifecycle
-- `parallel_tool.py` - Loads parallel-agents.ts from `js/`
-- `js/parallel-agents.ts` - TypeScript source bundled as package data
-- `timeline.py` - Log parsing and timeline visualization
-- `create_dpack.py` - Programmatic decision-pack generation (used by wizard and skills)
-- `create_dpack_wizard.py` - TUI wizard for `create-dpack` command (8 screens, Textual-based)
-- `create_parallel_agent_wizard.py` - TUI wizard for `create-parallel-agent` command
-- `tui/` - TUI module for `connect` command:
-  - `app.py` - Main Textual app
-  - `log_watcher.py` - File watcher for live log updates
-  - `models.py` - Data models for log events
-  - `widgets/` - Agent list, log view, artifacts pane, search, status bar
+Ownership is authoritative in `golden/registry.yaml`; this is a reading guide.
+
+| Module | Role | Golden path |
+|---|---|---|
+| `cli.py` | Argument parser and dispatch only | core |
+| `run.py` | `dlab --dpack ...`: validate inputs, create or resume, run, record status | G1, G2 |
+| `session.py` | Work dir, `.state.json` state machine (`Status`, `TRANSITIONS`, `advance`), resume validation | G1, G2 |
+| `hooks.py` | Pre-run / post-run hook commands (argv, validated names) | G1 |
+| `config.py` | Load and validate `config.yaml`; `DEFAULT_MODEL` | G1 |
+| `docker.py`, `local.py` | Run opencode in a container or locally (one argv builder each, logs appended) | G1 |
+| `model_fallback.py` | Model availability preflight | G1 |
+| `parallel_config.py` + `data/parallel_agent.schema.json` | Parallel agent YAML: fields, defaults, validation, rendering, instance state transitions | G3 |
+| `parallel_tool.py`, `js/parallel-agents.ts` | The parallel-agents opencode tool (schema embedded at install) | G3 |
+| `create_dpack.py`, `create_dpack_wizard.py`, `create_parallel_agent_wizard.py`, `create_cli.py` | Generate decision-packs atomically; the two wizards | G4 |
+| `install.py` | `dlab install`: write a shortcut command, never over a foreign file | G5 |
+| `logs.py` | The one opencode log reader (`LogTail`, `SessionTail`, `iter_events`) | G6 |
+| `observe_cli.py`, `timeline.py`, `tui/` | `dlab connect` (TUI, `--log`, `--log-json`) and `dlab timeline` | G6 |
+| `names.py`, `envfile.py`, `fs_atomic.py` | Single owners: name validation, `.env` parsing, atomic writes and owned deletes | core |
 
 ## Hooks (pre-run / post-run)
 
@@ -100,7 +103,7 @@ hooks:
 
 ### Git Init Hack in Parallel Agents (EVIL HACK - FIX LATER)
 
-In `parallel_tool.py`, we run `git init` in each parallel instance directory. This is a horrible hack to work around OpenCode's config traversal behavior.
+In `js/parallel-agents.ts`, we run `git init` in each parallel instance directory. This is a horrible hack to work around OpenCode's config traversal behavior.
 
 **The Problem**: OpenCode traverses UP the directory tree looking for `.opencode/` configs and merges them. Subagent instances can see the parent's agents and get confused about their role.
 
@@ -112,43 +115,23 @@ In `parallel_tool.py`, we run `git init` in each parallel instance directory. Th
 
 The consolidator agent is auto-generated from `summarizer_prompt` in parallel agent YAML config. It does NOT require a separate `consolidator.md` file.
 
-`setupConsolidator()` in `parallel_tool.py` creates:
+`setupConsolidator()` in `js/parallel-agents.ts` creates:
 - Inline `consolidator.md` agent with read-only permissions
 - `opencode.json` with hardcoded read-only tool access (no edit, bash, or task)
 - No custom tools directory
 
-The consolidator runs automatically when >2 parallel instances complete, reading all `summary.md` files and creating a consolidated comparison.
+The consolidator runs only when at least `consolidate_min_succeeded` instances succeeded (schema default 3), a `summarizer_prompt` is set, and the run was not cancelled. It reads every `summary.md` and writes a consolidated comparison. See `docs/parallel-agents.md`.
 
 ## Documentation Maintenance
 
-When making changes, update documentation as needed:
-
-| Change Type | Files to Update |
-|-------------|-----------------|
-| New CLI command/flag | `.claude/CLAUDE.md`, `docs/cli-reference.md` |
-| New module | `.claude/CLAUDE.md` (Modules section) |
-| Parallel agents behavior | `docs/parallel-agents.md` |
-| Log format/processing | `docs/log-processing.md` |
-| Docker/container changes | `docs/docker.md` |
-| Session/state changes | `docs/sessions.md` |
+| Change type | Files to update |
+|---|---|
+| New CLI command or flag | `docs/cli-reference.md` |
+| New module | `golden/registry.yaml` (owner path), the table above |
+| Parallel agents behaviour | `docs/parallel-agents.md` |
+| Log format or processing | `docs/log-processing.md` |
+| Docker or container changes | `docs/docker.md` |
+| Session or state changes | `docs/sessions.md` |
 | decision-pack config changes | `docs/decision-packs.md` |
-| Known hacks | `.claude/CLAUDE.md` (Known Hacks section) |
-
-### Documentation Files
-
-| File | Purpose |
-|------|---------|
-| `.claude/CLAUDE.md` | Primary LLM reference - architecture, coding style, CLI, known hacks |
-| `README.md` | Primary human reference - overview, installation, quick start |
-| `docs/cli-reference.md` | Complete CLI command reference |
-| `docs/parallel-agents.md` | Parallel agent system, consolidator, timeline |
-| `docs/log-processing.md` | Log file format, event types, TUI/timeline processing |
-| `docs/docker.md` | Docker integration details |
-| `docs/sessions.md` | Session lifecycle and state management |
-| `docs/decision-packs.md` | decision-pack configuration guide |
-| `docs/index.md` | Documentation index |
-
-When asked to "update documentation":
-1. Update `.claude/CLAUDE.md` first (primary LLM reference)
-2. Update relevant `docs/*.md` files
-3. Update `README.md` if it affects installation, quick start, or project overview
+| Known hacks | this file |
+| A golden path's behaviour | its spec in `golden/specs/`, then `python -m golden lock --specs` |
