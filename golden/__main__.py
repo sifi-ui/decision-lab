@@ -169,9 +169,10 @@ def cmd_test(a: argparse.Namespace) -> int:
     else:
         aff = _affected(a.base)
         paths, full = aff["paths"], aff["full"]
-    targets = ["tests", "decision-packs"] if full else test_targets(paths)
+    # A full run uses pyproject's testpaths (golden code only; not_golden packs are excluded).
+    targets = [] if full else test_targets(paths)
     print(f"[golden] paths: {', '.join(paths) or 'none'}{' (full run: core changed)' if full else ''}")
-    if not targets:
+    if not full and not targets:
         print("[golden] no golden path touched; nothing to run.")
         return 0
     return subprocess.run([sys.executable, "-m", "pytest", "-q", *targets], cwd=ROOT).returncode

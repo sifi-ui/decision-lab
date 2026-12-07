@@ -11,7 +11,7 @@
   "docs/adr/0004-guards-are-unbypassable.md": "98bd948823df8f8f4c67504ba69b6be11f7fd7ba1841a3c51dbbda746f126dad",
   "docs/adr/README.md": "f0d2f89e3fd87f154695090ca44ef73e5ae11f92daffeb72a37816af1de4cf23",
   "golden/__init__.py": "5e2a5c2f2ca12fed3dd56ccc4171e2810889c7f9b8180c74f92e4e699026cd42",
-  "golden/__main__.py": "276d48d008f1393c75d11338e03544c03e642ae71309e2168b3086349b25a824",
+  "golden/__main__.py": "9d9ec7a111b080a79a55d91bfd15df8b99a687b5a6570203ea4b0800e8ee8ce8",
   "golden/drift.lock.json": "79eaf41782d10c683af1ee0ee0667aba2394b4a487cea116c89379dbb8e585f7",
   "golden/guard.py": "0f2bd332b2188c78adc724ff8b5c9192ebe8152e4ec6c41aea9aa11c9489b25d",
   "golden/pytest_plugin.py": "3c48c1195918ebfa5e41e322824a6afab4afd6e32e6ef0ed6db4ea4a636a8eb7",
